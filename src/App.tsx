@@ -185,6 +185,13 @@ type TranscriptTimelineItem =
       order: number;
     }
   | {
+      kind: "live-tool";
+      tool: ToolActivity;
+      sourceIndex: number;
+      timestamp: number;
+      order: number;
+    }
+  | {
       kind: "extension";
       entry: ConversationSnapshot["entries"][number];
       sourceIndex: number;
@@ -961,6 +968,16 @@ function hasAnswerText(message: JsonObject): boolean {
   );
 }
 
+function placeLiveTools(
+  items: TranscriptTimelineItem[], tools: ToolActivity[], backedIds: ReadonlySet<string>, sourceIndex: number,
+): TranscriptTimelineItem[] {
+  const pending = tools.filter(tool => tool.name !== "request_changes" && !backedIds.has(tool.id));
+  if (!pending.length) return items;
+  return [...items, ...pending.map((tool, index): TranscriptTimelineItem => ({
+    kind: "live-tool", tool, sourceIndex, timestamp: tool.startedAt, order: Number.MAX_SAFE_INTEGER - pending.length + index,
+  }))].sort((left, right) => left.timestamp - right.timestamp || left.order - right.order);
+}
+
 function transcriptFoldKey(items: TranscriptTimelineItem[]): string {
   // A fold is identified by its first working item. Deriving the identity from a
   // tool call is unsafe: the call and its result are separate messages, and an
@@ -973,6 +990,7 @@ function transcriptFoldKey(items: TranscriptTimelineItem[]): string {
   const first = items.find((item) => item.kind === "message") ?? items[0];
   if (first?.kind === "message")
     return `fold:${messageKey(first.message, first.sourceIndex)}:${first.fragmentIndex ?? "whole"}`;
+  if (first?.kind === "live-tool") return `fold:live-tool:${first.tool.id}`;
   return `fold:${first?.entry.id ?? `${first?.kind}-${first?.sourceIndex}`}`;
 }
 
@@ -1022,7 +1040,7 @@ function buildTranscriptDisplay(
     buffer = [];
   };
   for (const item of items.flatMap(splitAssistantTimelineItem)) {
-    if (item.kind === "compaction") {
+    if (item.kind === "compaction" || item.kind === "live-tool") {
       flush();
       result.push({ display: "single", item });
       continue;
@@ -4535,7 +4553,7 @@ export default function App() {
           name: event.toolName,
           args: event.args,
           running: true,
-          startedAt: Date.now(),
+          startedAt: typeof event.toolStartedAt === "number" ? event.toolStartedAt : Date.now(),
         },
       }));
     } else if (event.type === "tool_execution_update") {
@@ -4546,7 +4564,7 @@ export default function App() {
             id: event.toolCallId,
             name: event.toolName,
             running: true,
-            startedAt: Date.now(),
+            startedAt: typeof event.toolStartedAt === "number" ? event.toolStartedAt : Date.now(),
           }),
           result: event.partialResult,
           ...(typeof event.parentToolCallId === "string" ? { parentToolCallId: event.parentToolCallId } : {}),
@@ -4559,7 +4577,7 @@ export default function App() {
           ...(current[event.toolCallId] ?? {
             id: event.toolCallId,
             name: event.toolName,
-            startedAt: Date.now(),
+            startedAt: typeof event.toolStartedAt === "number" ? event.toolStartedAt : Date.now(),
           }),
           result: event.result,
           ...(typeof event.parentToolCallId === "string" ? { parentToolCallId: event.parentToolCallId } : {}),
@@ -5747,18 +5765,6 @@ export default function App() {
         left.timestamp - right.timestamp || left.order - right.order,
     );
   }, [displayMessages, historyPage, readingHistory, snapshot?.entries, snapshot?.compactions]);
-  const transcriptItems: TranscriptTimelineItem[] = streamingMessage && !readingHistory
-    ? [
-        ...historicalTranscriptItems,
-        {
-          kind: "message",
-          message: streamingMessage,
-          sourceIndex: displayMessages.length,
-          timestamp: Number.MAX_SAFE_INTEGER,
-          order: Number.MAX_SAFE_INTEGER,
-        },
-      ]
-    : historicalTranscriptItems;
   const slashQuery =
     input.startsWith("/") && !input.includes(" ")
       ? input.slice(1).toLocaleLowerCase()
@@ -5793,17 +5799,9 @@ export default function App() {
     })),
     ...Object.values(tools),
   ]), [historicalToolIndex, tools]);
-  const streamingToolIds = new Set<string>();
-  if (streamingMessage && !readingHistory) {
-    toolCallParts(streamingMessage).forEach((call, callIndex) => {
-      streamingToolIds.add(
-        toolCallIdentifier(
-          call,
-          `message-${displayMessages.length}-tool-${callIndex}`,
-        ),
-      );
-    });
-  }
+  const streamingToolIds = useMemo(() => new Set(streamingMessage && !readingHistory
+    ? toolCallParts(streamingMessage).map((call, index) => toolCallIdentifier(call, `message-${displayMessages.length}-tool-${index}`))
+    : []), [streamingMessage, readingHistory, displayMessages.length]);
   const hasTranscriptTool = (id: string): boolean =>
     historicalToolIndex.calls.has(id) || streamingToolIds.has(id);
   const buildToolActivity = (
@@ -5833,13 +5831,22 @@ export default function App() {
     };
   };
   const nestedFor = (id: string) => nestedToolActivities(id, tools, historicalToolIndex.results);
-  const placedNestedIds = new Set<string>();
-  for (const id of new Set([...historicalToolIndex.calls, ...streamingToolIds])) {
-    for (const child of nestedFor(id)) placedNestedIds.add(child.id);
-  }
-  const orphanTools = Object.values(tools).filter(
-    (tool) => !hasTranscriptTool(tool.id) && !placedNestedIds.has(tool.id),
-  );
+  const transcriptItems = useMemo(() => {
+    if (readingHistory) return historicalTranscriptItems;
+    const liveTools = Object.values(tools);
+    let items = historicalTranscriptItems;
+    if (liveTools.length) {
+      const callIds = new Set([...historicalToolIndex.calls, ...streamingToolIds]);
+      const backedIds = new Set([...callIds, ...historicalToolIndex.results.keys()]);
+      for (const id of callIds) {
+        for (const child of nestedToolActivities(id, tools, historicalToolIndex.results)) backedIds.add(child.id);
+      }
+      items = placeLiveTools(items, liveTools, backedIds, displayMessages.length);
+    }
+    if (!streamingMessage) return items;
+    return [...items, { kind: "message", message: streamingMessage, sourceIndex: displayMessages.length,
+      timestamp: Number.MAX_SAFE_INTEGER, order: Number.MAX_SAFE_INTEGER } satisfies TranscriptTimelineItem];
+  }, [historicalTranscriptItems, historicalToolIndex, tools, streamingMessage, streamingToolIds, displayMessages.length, readingHistory]);
   const runningTool = Object.values(tools).find((tool) => tool.running && tool.name !== "request_changes");
   const streamingParts = Array.isArray(streamingMessage?.content)
     ? (streamingMessage.content as JsonObject[])
@@ -5867,9 +5874,11 @@ export default function App() {
   ): string => {
     if (item.kind === "message")
       return `${messageKey(item.message, item.sourceIndex)}:${item.fragment ?? "whole"}${item.fragmentIndex === undefined ? "" : `:${item.fragmentIndex}`}`;
+    if (item.kind === "live-tool") return `live-tool:${item.tool.id}`;
     return String(item.entry.id ?? `${item.kind}-${item.sourceIndex}-${index}`);
   };
   const renderTranscriptItem = (item: TranscriptTimelineItem, published?: ReadonlySet<string>, answerMedia?: Record<string, unknown>[], promoted?: ReadonlyMap<string, ToolActivity>): ReactNode => {
+    if (item.kind === "live-tool") return <ToolCard tool={item.tool} />;
     if (item.kind === "compaction") {
       const tokensBefore =
         item.record?.tokensBefore ?? Number(item.entry.tokensBefore);
@@ -5985,7 +5994,8 @@ export default function App() {
   const showTimeline = markList.length > 1 || Boolean(historyPage?.before || historyPage?.after);
   const reportTranscriptPosition = useCallback((display: TranscriptDisplayItem) => {
     const item = display.display === "single" ? display.item : display.process[0];
-    const known = item.kind === "message" ? item.message.historyPosition : item.entry.historyPosition;
+    const known = item.kind === "message" ? item.message.historyPosition
+      : item.kind === "live-tool" ? undefined : item.entry.historyPosition;
     setHistoryPosition(typeof known === "number" ? known : (historyPage?.total ?? 0) + item.sourceIndex);
   }, [historyPage?.total]);
   const currentTurnStart = displayMessages.reduce((last, message, index) => message.role === "user" ? index : last, -1);
@@ -6010,6 +6020,14 @@ export default function App() {
     let thinking = false;
     for (const item of process) {
       if (item.kind !== "message") continue;
+      if (item.message.role === "toolResult" || item.message.role === "tool") {
+        const id = toolResultIdentifier(item.message);
+        if ((!id || !hasTranscriptTool(id)) && !promoted.has(id ?? messageKey(item.message, item.sourceIndex))) {
+          calls += 1;
+          if (item.message.isError) errors += 1;
+        }
+        continue;
+      }
       const content: JsonObject[] = Array.isArray(item.message.content)
         ? item.message.content
         : [];
@@ -6492,9 +6510,6 @@ export default function App() {
                       onClick={() => void loadChatHistory({ direction: "after", id: historyPage.after! })}>
                       {historyLoading ? t("Загрузка истории…") : t("Более поздние сообщения")}
                     </button>}
-                    {!readingHistory && orphanTools.map((tool) => (
-                      <ToolCard key={tool.id} tool={tool} />
-                    ))}
                     {!readingHistory && footerLines.length > 0 && (
                       <div className="extension-frame footer-frame">
                         {footerLines.map((line, index) => (

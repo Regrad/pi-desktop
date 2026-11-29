@@ -21,10 +21,23 @@ const build = new Function("messageKey", "splitAssistantTimelineItem", "hasAnswe
 const webProcess = new Function("messageKey",
   `${webFoldHelpers}\n${extract("groupWebProcess")}; return groupWebProcess;`)(messageKey);
 const offset = new Function(`${extract("filmScrollOffset")}; return filmScrollOffset;`)();
+const placeLiveTools = new Function(`${extract("placeLiveTools")}; return placeLiveTools;`)();
 const item = (sourceIndex, role, content, timestamp = 100) => ({
   kind: "message", sourceIndex, message: { role, timestamp, content },
 });
 const key = entry => `${messageKey(entry.message, entry.sourceIndex)}:${entry.fragment ?? "whole"}:${entry.fragmentIndex ?? "whole"}`;
+
+test("a finished live tool without a history row stays before the next answer", () => {
+  const user = { ...item(0, "user", "Check the files"), timestamp: 100, order: 0 };
+  const answer = { ...item(1, "assistant", "Checked them"), timestamp: 300, order: 2 };
+  const tool = { id: "read-1", name: "read", startedAt: 200, running: false };
+  const rows = build(placeLiveTools([user, answer], [tool], new Set(), 2));
+  assert.deepEqual(rows.map(row => row.item?.kind), ["message", "live-tool", "message"]);
+  assert.equal(rows[1].item.tool.id, tool.id);
+  assert.equal(rows[2].item.message, answer.message);
+  const saved = { ...item(2, "toolResult", "Done", 250), timestamp: 250, order: 4 };
+  assert.deepEqual(placeLiveTools([user, saved, answer], [tool], new Set([tool.id]), 3), [user, saved, answer]);
+});
 
 test("approval calls stay in history data while only their visible proposal reaches the transcript", () => {
   const call = { type: "toolCall", name: "request_changes", id: "approve", arguments: {} };

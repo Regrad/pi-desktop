@@ -2145,6 +2145,7 @@ export class PiManager {
         running: true,
         startedAt: Date.now(),
       };
+      event.toolStartedAt = runtime.liveTools[event.toolCallId].startedAt;
     } else if (
       event.type === "tool_execution_update" &&
       typeof event.toolCallId === "string"
@@ -2161,6 +2162,7 @@ export class PiManager {
         result: event.partialResult,
         ...(typeof event.parentToolCallId === "string" ? { parentToolCallId: event.parentToolCallId } : {}),
       };
+      event.toolStartedAt = runtime.liveTools[event.toolCallId].startedAt;
     } else if (
       event.type === "tool_execution_end" &&
       typeof event.toolCallId === "string"
@@ -2189,6 +2191,7 @@ export class PiManager {
         running: false,
         error: Boolean(event.isError),
       };
+      event.toolStartedAt = runtime.liveTools[event.toolCallId].startedAt;
       if (
         runtime.diffTracker &&
         isModelFileMutation(event.desktopFileMutation)
