@@ -360,6 +360,45 @@ test("manual goal resume can continue interrupted work ahead of the held queue",
   assert.equal(f.runtime.runStopReason, undefined);
 });
 
+test("a resumed goal confirms its active checklist in the worker start event", async () => {
+  for (const scenario of [
+    { execution: "active", status: "in_progress", working: true },
+    { execution: "active", status: "pending", working: true }, // checklist saved by an older build
+    { execution: "paused", status: "in_progress", working: false },
+    { execution: "active", status: "waiting", working: false },
+  ]) {
+    const f = fixture();
+    f.chat.title = "Existing chat";
+    f.chat.status = "idle";
+    const revision = f.chat.plan.revision;
+    f.chat.plan = { ...f.chat.plan, execution: scenario.execution, steps: [
+      { step: "Verify adapter binding", status: scenario.status },
+    ] };
+    f.host.store.getQueuedPrompts = () => [];
+    f.host.store.getConversationWorkspacePaths = async () => [];
+    f.host.ensureRuntime = async () => f.runtime;
+    f.host.reloadPendingInstructions = async () => {};
+    f.runtime.activeRun.completedAt = "previous turn";
+    f.runtime.snapshot.state.isStreaming = false;
+    f.runtime.snapshot.extensionState = { activeTools: ["get_goal", "update_checklist"] };
+    f.runtime.diffTracker = { covers: () => true, async beginRun() {} };
+    f.runtime.rpc.request = async type => {
+      f.requests.push(type);
+      assert.equal(f.runtime.snapshot.planWorkingRevision, undefined, "Startup must not look like live work");
+      await f.event({ type: "agent_start" });
+    };
+    await send.call(f.host, "chat", "Continue", [], undefined, "goal");
+    const expectedRevision = scenario.working ? revision + Number(scenario.status === "pending") : undefined;
+    assert.deepEqual(f.requests, ["desktop_goal_continue"]);
+    assert.equal(f.chat.plan.steps[0].status, scenario.working ? "in_progress" : scenario.status);
+    assert.equal(f.runtime.snapshot.planWorkingRevision, expectedRevision);
+    assert.equal(f.events.find(item => item.event.type === "agent_start").event.planWorkingRevision, expectedRevision);
+    await f.answer("stop");
+    await f.settle();
+    assert.equal(f.runtime.snapshot.planWorkingRevision, undefined);
+  }
+});
+
 test("manual checklist resume explicitly requests continuation ahead of a held queue", async () => {
   const f = fixture();
   delete f.chat.goal;

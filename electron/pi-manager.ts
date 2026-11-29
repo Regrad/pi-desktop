@@ -558,34 +558,43 @@ export class PiManager {
           throw new Error("Запуск цели отменён.");
         if (runtime.snapshot?.state.isStreaming || (!resumeBeforeQueue && this.store.getQueuedPrompts(conversationId).length > 0)) return;
       }
-      if (expectedPlanRevision !== undefined) {
+      if (expectedPlanRevision !== undefined || isGoalContinuation) {
         const current = this.store.getConversation(conversationId);
-        if (current.plan?.revision !== expectedPlanRevision || !canContinuePlan(current.plan, approvedPlanning(current.planning) ? undefined : current.goal)
-          || runtime.snapshot?.state.isStreaming || (!resumeBeforeQueue && this.store.getQueuedPrompts(conversationId).length)) return;
-        // Older saved checklists can be active without a current step. Restore
-        // that invariant before the worker reads context for the continuation.
+        if (expectedPlanRevision !== undefined && (current.plan?.revision !== expectedPlanRevision
+          || !canContinuePlan(current.plan, approvedPlanning(current.planning) ? undefined : current.goal)
+          || runtime.snapshot?.state.isStreaming || (!resumeBeforeQueue && this.store.getQueuedPrompts(conversationId).length))) return;
+        // A goal takes over scheduling from the checklist. Both paths resume its
+        // current step, including older saved checklists with no selected step.
         let plan = current.plan;
-        if (!plan.steps.some(step => step.status === "in_progress")) {
+        if (plan && canContinuePlan(plan) && !plan.steps.some(step => step.status === "in_progress")) {
           plan = updatedPlan({ execution: "active" }, plan);
           await this.updateConversation(conversationId, { plan });
           const latest = this.store.getConversation(conversationId);
-          if (runtime.runAborted || this.runtimes.get(conversationId) !== runtime || latest.plan?.revision !== plan.revision
+          if (runtime.runAborted || this.runtimes.get(conversationId) !== runtime || runtime.snapshot?.state.isStreaming
             || accessLocked(latest.access) || isPlanning(latest.planning)
             || (!resumeBeforeQueue && this.store.getQueuedPrompts(conversationId).length)) return;
+          if (expectedPlanRevision !== undefined && latest.plan?.revision !== plan.revision) return;
+          if (expectedGoalId && (latest.goal?.id !== expectedGoalId || latest.goal.status !== "active")) return;
+          plan = latest.plan;
         }
-        runtime.pendingPlanStartRevision = plan.revision;
-        runtime.planContinuationQueued = true;
+        if (plan && canContinuePlan(plan)) {
+          runtime.pendingPlanStartRevision = plan.revision;
+          runtime.planContinuationQueued = true;
+        }
         try {
-          await runtime.rpc.request("desktop_plan_continue", { message: `<pi_desktop_service_context source="plan">Continue the in_progress step of the current authorized checklist. Read update_checklist({}) if you need the live list. If user input or approval is needed, mark that step waiting, set execution=paused, ask one consolidated question and end the response.</pi_desktop_service_context>`, });
+          if (expectedPlanRevision !== undefined) {
+            await runtime.rpc.request("desktop_plan_continue", { message: `<pi_desktop_service_context source="plan">Continue the in_progress step of the current authorized checklist. Read update_checklist({}) if you need the live list. If user input or approval is needed, mark that step waiting, set execution=paused, ask one consolidated question and end the response.</pi_desktop_service_context>` });
+          } else {
+            await runtime.rpc.request("desktop_goal_continue", {
+              message: `<pi_desktop_service_context source="goal">Continue authorized work on the current goal. Call get_goal first; historical directives may be obsolete.</pi_desktop_service_context>`, goalId: expectedGoalId,
+            });
+          }
         } catch (error) {
           runtime.pendingPlanStartRevision = undefined;
           runtime.planContinuationQueued = undefined;
           throw error;
         }
       }
-      else if (isGoalContinuation) await runtime.rpc.request("desktop_goal_continue", {
-        message: `<pi_desktop_service_context source="goal">Continue authorized work on the current goal. Call get_goal first; historical directives may be obsolete.</pi_desktop_service_context>`, goalId: expectedGoalId,
-      });
       else if (behavior === "implement") await runtime.rpc.request("desktop_plan_implement", { message: preparedMessage, planRevision: conversation.planning?.revision });
       else if (behavior === "resume") {
         if (runtime.runAborted) throw new Error("Продолжение отменено пользователем.");
