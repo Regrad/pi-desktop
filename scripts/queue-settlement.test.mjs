@@ -8,17 +8,21 @@ import { updatedPlan, canContinuePlan, isPlanComplete } from "../shared/plan.ts"
 import { confirmedPlanRevision } from "../shared/plan-activity.ts";
 import { settleGoal, goalPrompt } from "../shared/goal.ts";
 import { canResumeRun } from "../shared/run-state.ts";
-import { isPlanning, approvedPlanning, planningToolAllowed } from "../shared/planning.ts";
+import { isPlanning, approvedPlanning, planningToolAllowed, settlePlanning } from "../shared/planning.ts";
+import { accessLocked, accessTaskOpen, closeAccess } from "../shared/access.ts";
 
 // Exercise the actual controller methods without Electron, inference or a build.
 const source = readFileSync(new URL("../electron/pi-manager.ts", import.meta.url), "utf8");
-function method(name, parameters, privateMethod = false) {
-  const start = source.indexOf(`\n  ${privateMethod ? "private " : ""}async ${name}(`);
+function method(name, parameters, privateMethod = false, asynchronous = true) {
+  const prefix = asynchronous ? "async " : "";
+  const start = source.indexOf(`\n  ${privateMethod ? "private " : ""}${prefix}${name}(`);
   const begin = source.indexOf("> {", start) + 3;
   const end = source.indexOf("\n  }", begin);
   assert.ok(start >= 0 && begin > start && end > begin, name);
-  const body = stripTypeScriptTypes(`async function invoke(${parameters}) {${source.slice(begin, end)}\n}`);
-  return new Function("updatedPlan", "isPlanComplete", "confirmedPlanRevision", "settleGoal", "randomUUID", "canContinuePlan", "goalPrompt", "imageAttachmentPrompt", "canResumeRun", "isPlanning", "approvedPlanning", "planningToolAllowed", `${body}; return invoke;`)(updatedPlan, isPlanComplete, confirmedPlanRevision, settleGoal, randomUUID, canContinuePlan, goalPrompt, () => "", canResumeRun, isPlanning, approvedPlanning, planningToolAllowed);
+  const body = stripTypeScriptTypes(`${prefix}function invoke(${parameters}) {${source.slice(begin, end)}\n}`);
+  const bindings = { updatedPlan, isPlanComplete, confirmedPlanRevision, settleGoal, randomUUID, canContinuePlan, goalPrompt,
+    imageAttachmentPrompt: () => "", canResumeRun, isPlanning, approvedPlanning, planningToolAllowed, settlePlanning, accessLocked, accessTaskOpen, closeAccess };
+  return new Function(...Object.keys(bindings), `${body}; return invoke;`)(...Object.values(bindings));
 }
 const handle = method("handleEvent", "conversationId, event", true);
 const launchStart = source.indexOf("\n  private launchGoal(");
@@ -26,7 +30,7 @@ const launchBody = source.indexOf("): void {", launchStart) + "): void {".length
 const launchEnd = source.indexOf("\n  }", launchBody);
 assert.ok(launchStart >= 0 && launchBody > launchStart && launchEnd > launchBody);
 const launchCode = stripTypeScriptTypes(`function launchGoal(conversationId, attachments = [], requestPlan = false, resumeBeforeQueue = false) {${source.slice(launchBody, launchEnd)}\n}`);
-const launch = new Function("isPlanning", "approvedPlanning", "canContinuePlan", `${launchCode}; return launchGoal;`)(isPlanning, approvedPlanning, canContinuePlan);
+const launch = new Function("isPlanning", "approvedPlanning", "canContinuePlan", "accessLocked", `${launchCode}; return launchGoal;`)(isPlanning, approvedPlanning, canContinuePlan, accessLocked);
 const exit = method("handleRuntimeExit", "conversationId, runtime, error", true);
 const abort = method("abort", "conversationId");
 const sendQueued = method("sendQueuedPrompt", "conversationId, promptId");
@@ -36,6 +40,7 @@ const send = method("sendPrompt", "conversationId, message, attachments, behavio
 const controlGoal = method("controlGoal", "conversationId, action");
 const controlPlan = method("controlPlan", "conversationId, action");
 const resume = method("resumeConversation", "conversationId");
+const pausedWork = method("pausedWorkChanges", "conversationId, run", true, false);
 
 test("terminal provider errors survive settlement and snapshot reload without an assistant body", async () => {
   const f = fixture(false);
@@ -108,7 +113,7 @@ test("Stop during model discovery prevents the delayed request from starting", a
 });
 
 function fixture(withWork = true) {
-  const chat = { id: "chat", status: "working", ...(withWork ? {
+  const chat = { id: "chat", status: "working", access: { mode: "full" }, ...(withWork ? {
     plan: updatedPlan({ plan: [{ step: "Unfinished task", status: "in_progress" }], execution: "active" }),
     goal: { id: "goal", status: "active", progress: "working", steps: 1, maxSteps: 0, stalledSteps: 0 },
   } : {}) };
@@ -137,6 +142,7 @@ function fixture(withWork = true) {
   };
   host.sendNextQueuedPrompt = sendNext.bind(host);
   host.sendQueuedPrompt = sendQueued.bind(host);
+  host.pausedWorkChanges = pausedWork.bind(host);
   return { host, chat, runtime, requests, events, launches, queue: () => queue,
     event: event => handle.call(host, "chat", event),
     answer: stopReason => handle.call(host, "chat", { type: "message_end", message: { role: "assistant", stopReason, content: "Answer" } }),

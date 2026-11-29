@@ -2,12 +2,13 @@ import type { ConversationPlan } from "./types.js";
 
 // Runtime-only acknowledgement: loading or a persisted in_progress step is not execution.
 export function confirmedPlanRevision(
-  params: { plan?: unknown; execution?: unknown; mark?: unknown },
+  params: { plan?: unknown; execution?: unknown; mark?: unknown; continuing?: boolean },
   plan: ConversationPlan,
   streaming: boolean,
 ): number | undefined {
-  return streaming && (params.plan !== undefined || params.mark !== undefined || params.execution === "active")
-    && plan.execution === "active" && plan.steps.some(step => step.status === "in_progress")
+  return streaming && !plan.steps.some(step => step.status === "waiting") && plan.steps.some(step => step.status === "in_progress")
+    && (params.plan !== undefined || params.mark !== undefined || params.continuing
+      || (params.execution === "active" && plan.execution === "active"))
     ? plan.revision : undefined;
 }
 

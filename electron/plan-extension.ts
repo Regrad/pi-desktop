@@ -3,7 +3,7 @@ import { Type } from "typebox";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import type { ConversationPlan } from "../shared/types.js";
-import { isPlanOpen, planContext, planPolicy, planExecutionPolicy, planStatuses, planTick, requestedPlanContext } from "../shared/plan.js";
+import { checklistProgressPolicy, isPlanOpen, planContext, planPolicy, planExecutionPolicy, planStatuses, planTick, requestedPlanContext } from "../shared/plan.js";
 import { requestGoal } from "./goal-extension.js";
 import { stateFreshnessPolicy } from "../shared/goal.js";
 import { stateContext } from "./state-context.js";
@@ -23,7 +23,7 @@ export default function planExtension(pi: ExtensionAPI, readPlan = readDesktopPl
   let observedRevision = readPlan()?.revision ?? 0;
   // The old tool name still appears in sessions written before the checklist rename.
   const projectState = stateContext(pi, "desktop_plan_state", ["update_checklist", "update_plan"]);
-  pi.on("before_agent_start", event => ({ systemPrompt: `${event.systemPrompt}\n\n${planPolicy}\n${planExecutionPolicy}\n${event.systemPrompt.includes(stateFreshnessPolicy) ? "" : stateFreshnessPolicy}` }));
+  pi.on("before_agent_start", event => ({ systemPrompt: `${event.systemPrompt}\n\n${planPolicy}\n${checklistProgressPolicy}\n${planExecutionPolicy}\n${event.systemPrompt.includes(stateFreshnessPolicy) ? "" : stateFreshnessPolicy}` }));
   pi.on("context", event => {
     const plan = readPlan();
     observedRevision = plan?.revision ?? 0;
@@ -52,7 +52,9 @@ export default function planExtension(pi: ExtensionAPI, readPlan = readDesktopPl
       const state = await request("update_checklist", { ...params, ...(writes ? { expectedRevision: observedRevision } : {}) }, signal) as { plan?: ConversationPlan };
       const plan = state?.plan;
       observedRevision = plan?.revision ?? 0;
+      const current = plan?.steps.findIndex(step => step.status === "in_progress") ?? -1;
       const response = writes && plan ? { plan: { revision: plan.revision, execution: plan.execution },
+        currentStep: current < 0 ? null : { number: current + 1, step: plan.steps[current].step },
         progress: { completed: plan.steps.filter(step => step.status === "completed").length,
           skipped: plan.steps.filter(step => step.status === "skipped").length, total: plan.steps.length } } : state;
       return { content: [{ type: "text", text: JSON.stringify(response) }], details: undefined };

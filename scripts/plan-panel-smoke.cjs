@@ -1,9 +1,10 @@
 const { app, BrowserWindow, ipcMain } = require("electron");
 const assert = require("node:assert/strict");
 const path = require("node:path");
+const { pathToFileURL } = require("node:url");
 const os = require("node:os");
 const { mkdtempSync, writeFileSync } = require("node:fs");
-const appRoot = path.resolve(__dirname, "..");
+const appRoot = process.env.PI_PLAN_UI_ROOT || path.resolve(__dirname, "..");
 const temporary = mkdtempSync(path.join(os.tmpdir(), "pi-plan-smoke-"));
 app.setPath("userData", temporary);
 app.disableHardwareAcceleration();
@@ -63,6 +64,13 @@ app.whenReady().then(async () => {
     window.webContents.send("pi:event", { conversationId: conversation.id, event: { type: "desktop_plan_activity", revision: 1 } });
     await waitFor("document.querySelector('.plan-spinner')");
     assert.equal(await window.webContents.executeJavaScript("document.querySelector('.plan-step-status').textContent"), "Выполняется");
+    const { updatedPlan } = await import(pathToFileURL(path.join(appRoot, "dist-electron/shared/plan.js")).href);
+    conversation.plan = updatedPlan({ mark: 2, status: "completed" }, conversation.plan);
+    window.webContents.send("desktop:conversation-changed", conversation);
+    window.webContents.send("pi:event", { conversationId: conversation.id, event: { type: "desktop_plan_activity", revision: conversation.plan.revision } });
+    await waitFor("document.querySelector('.plan-step.is-working .plan-step-text')?.textContent.includes('Проверить сохранение')");
+    assert.equal(await window.webContents.executeJavaScript("document.querySelectorAll('.plan-step.is-working').length"), 1);
+    assert.equal(await window.webContents.executeJavaScript("document.querySelector('.plan-progress').getAttribute('aria-valuenow')"), "2");
     // Frozen and skipped rows must read as themselves, not as unfinished work.
     const beforeStates = conversation.plan;
     conversation.plan = { ...beforeStates, revision: beforeStates.revision + 1, execution: "paused", steps: [
@@ -139,10 +147,10 @@ app.whenReady().then(async () => {
     await waitFor("document.querySelectorAll('.plan-step').length === 3");
     await window.webContents.executeJavaScript("document.querySelector('.plan-heading').click()");
     await waitFor("!document.querySelector('.plan-body')");
-    assert.match(await window.webContents.executeJavaScript("document.querySelector('.plan-current').textContent"), /изменяемый чеклист/);
+    assert.match(await window.webContents.executeJavaScript("document.querySelector('.plan-current').textContent"), /Проверить сохранение/);
     await new Promise(resolve => setTimeout(resolve, 250));
     writeFileSync(path.join(temporary, "plan-collapsed.png"), (await window.webContents.capturePage()).toPNG());
-    conversation.plan = { ...conversation.plan, revision: 2, steps: conversation.plan.steps.map(step => ({ ...step, status: "completed" })) };
+    conversation.plan = updatedPlan({ mark: 3, status: "completed" }, conversation.plan);
     window.webContents.send("desktop:conversation-changed", conversation);
     await waitFor("document.querySelector('.plan-heading strong').textContent === 'Чеклист закрыт'");
     assert.equal(await window.webContents.executeJavaScript("document.querySelector('.plan-progress').getAttribute('aria-valuenow')"), "3");

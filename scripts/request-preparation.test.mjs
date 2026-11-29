@@ -32,6 +32,7 @@ function fixture({ working = false, goalMode = false, primaryAction = "send", in
     // The composer stays closed while a chat is still being opened, and slash
     // commands need their handlers before the prompt is sent.
     loading: false, t: value => value, executeCompact: async () => {}, executeReload: async () => {},
+    readingHistory: false,
     autoScrollRef: { current: false },
     quotedHistoryPrompt: text => text,
     setInput: value => { draft = value; },

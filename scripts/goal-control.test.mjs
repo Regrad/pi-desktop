@@ -7,6 +7,7 @@ import { applyGoalReport } from "../shared/goal.ts";
 import { updatedPlan, isPlanComplete } from "../shared/plan.ts";
 import { confirmedPlanRevision } from "../shared/plan-activity.ts";
 import { isPlanning, approvedPlanning, controlPlanningState } from "../shared/planning.ts";
+import { accessLocked } from "../shared/access.ts";
 
 // Exercise the real method bodies without starting Electron or a model.
 // Remove only literal type assertions from these controller bodies; no project build.
@@ -20,7 +21,7 @@ function method(name, parameters) {
   const bodyEnd = source.indexOf("\n  }", bodyStart);
   assert.ok(bodyStart > start && bodyEnd > bodyStart);
   const body = stripTypeScriptTypes(`async function invoke(${parameters.join(",")}) {${source.slice(bodyStart, bodyEnd)}\n}`);
-  const execute = new Function("randomUUID", "updatedPlan", "isPlanComplete", "confirmedPlanRevision", "isPlanning", "approvedPlanning", "controlPlanningState", `${body}; return invoke;`)(randomUUID, updatedPlan, isPlanComplete, confirmedPlanRevision, isPlanning, approvedPlanning, controlPlanningState);
+  const execute = new Function("randomUUID", "updatedPlan", "isPlanComplete", "confirmedPlanRevision", "isPlanning", "approvedPlanning", "controlPlanningState", "accessLocked", `${body}; return invoke;`)(randomUUID, updatedPlan, isPlanComplete, confirmedPlanRevision, isPlanning, approvedPlanning, controlPlanningState, accessLocked);
   return function (...args) { return execute.call(this, ...args); };
 }
 const controlGoal = method("controlGoal", ["conversationId", "action"]);
@@ -29,7 +30,7 @@ const abort = method("abort", ["conversationId"]);
 const editGoal = method("editGoal", ["conversationId", "objective"]);
 
 function fixture(status = "active", working = true) {
-  const conversation = { id: "chat", status: working ? "working" : "idle", goal: { id: "goal", objective: "Old objective", status, progress: "Stage underway", steps: 2, maxSteps: 25, stalledSteps: 0 } };
+  const conversation = { id: "chat", access: { mode: "full" }, status: working ? "working" : "idle", goal: { id: "goal", objective: "Old objective", status, progress: "Stage underway", steps: 2, maxSteps: 25, stalledSteps: 0 } };
   const requests = [];
   const run = { startedAt: "now" };
   const runtime = { activeRun: run, snapshot: { state: { isStreaming: working } }, rpc: { async request(command) { requests.push(command); } } };
@@ -86,6 +87,17 @@ test("checklist manual resume cannot bypass paused goals or revive completed/rem
   f.conversation.plan = updatedPlan({ plan: [{ step: "Done", status: "completed" }] });
   await assert.rejects(controlPlan.call(f.context, "chat", "resume"), /уже закрыт/);
   await assert.rejects(controlPlan.call(f.context, "chat", "invalid"), /Неизвестное/);
+});
+
+test("manual checklist resume does not queue work while approval or the user's message is missing", async () => {
+  const f = fixture("complete", false);
+  f.conversation.plan = updatedPlan({ plan: [{ step: "Work", status: "pending" }] });
+  f.conversation.access = { mode: "confirm", phase: "idle", revision: 0 };
+  await assert.rejects(controlPlan.call(f.context, "chat", "resume"), /разрешите изменения/);
+  f.conversation.access = { mode: "confirm", phase: "approved", revision: 2, started: false, proposal: { description: "Proposed work" } };
+  await assert.rejects(controlPlan.call(f.context, "chat", "resume"), /Напишите сообщение/);
+  assert.equal(f.conversation.plan.execution, "paused");
+  assert.deepEqual(f.launches, []);
 });
 
 for (const action of ["pause", "remove"]) {

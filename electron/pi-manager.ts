@@ -562,10 +562,21 @@ export class PiManager {
         const current = this.store.getConversation(conversationId);
         if (current.plan?.revision !== expectedPlanRevision || !canContinuePlan(current.plan, approvedPlanning(current.planning) ? undefined : current.goal)
           || runtime.snapshot?.state.isStreaming || (!resumeBeforeQueue && this.store.getQueuedPrompts(conversationId).length)) return;
-        runtime.pendingPlanStartRevision = expectedPlanRevision;
+        // Older saved checklists can be active without a current step. Restore
+        // that invariant before the worker reads context for the continuation.
+        let plan = current.plan;
+        if (!plan.steps.some(step => step.status === "in_progress")) {
+          plan = updatedPlan({ execution: "active" }, plan);
+          await this.updateConversation(conversationId, { plan });
+          const latest = this.store.getConversation(conversationId);
+          if (runtime.runAborted || this.runtimes.get(conversationId) !== runtime || latest.plan?.revision !== plan.revision
+            || accessLocked(latest.access) || isPlanning(latest.planning)
+            || (!resumeBeforeQueue && this.store.getQueuedPrompts(conversationId).length)) return;
+        }
+        runtime.pendingPlanStartRevision = plan.revision;
         runtime.planContinuationQueued = true;
         try {
-          await runtime.rpc.request("desktop_plan_continue", { message: `<pi_desktop_service_context source="plan">Continue the next pending step of the current authorized checklist. If user input or approval is needed, mark that step waiting, set execution=paused, ask one consolidated question and end the response.</pi_desktop_service_context>`, });
+          await runtime.rpc.request("desktop_plan_continue", { message: `<pi_desktop_service_context source="plan">Continue the in_progress step of the current authorized checklist. Read update_checklist({}) if you need the live list. If user input or approval is needed, mark that step waiting, set execution=paused, ask one consolidated question and end the response.</pi_desktop_service_context>`, });
         } catch (error) {
           runtime.pendingPlanStartRevision = undefined;
           runtime.planContinuationQueued = undefined;
@@ -977,6 +988,9 @@ export class PiManager {
       const goal = conversation.goal;
       if (!approvedPlanning(conversation.planning) && goal && !["active", "complete"].includes(goal.status))
         throw new Error("Сначала возобновите цель или уберите её. Чеклист не может обходить остановленную цель.");
+      if (accessLocked(conversation.access)) throw new Error("Сначала разрешите изменения для этой задачи.");
+      if (conversation.access?.phase === "approved" && !conversation.access.started)
+        throw new Error("Разрешение получено. Напишите сообщение, чтобы начать работу.");
     }
     const plan = updatedPlan({ execution: action === "resume" ? "active" : "paused", explanation: "" }, current);
     await this.updateConversation(conversationId, { plan });
@@ -984,7 +998,11 @@ export class PiManager {
     if (runtime && this.store.getConversation(conversationId).plan?.revision === plan.revision) {
       // Manual resume confirms the current live run too; no new agent_start
       // occurs when the user enables continuation during an existing response.
-      runtime.planWorkingRevision = confirmedPlanRevision({ execution: plan.execution }, plan,
+      const continuing = runtime.planWorkingRevision === current.revision;
+      const hadCurrent = current.steps.some(step => step.status === "in_progress");
+      // Turning on the queue during another response does not confirm newly
+      // selected work. The scheduled continuation confirms it on startup.
+      runtime.planWorkingRevision = confirmedPlanRevision({ execution: hadCurrent ? plan.execution : undefined, continuing }, plan,
         Boolean(runtime.snapshot?.state.isStreaming && !runtime.snapshot.state.isCompacting));
       if (runtime.snapshot) runtime.snapshot.planWorkingRevision = runtime.planWorkingRevision;
       this.publish("pi:event", { conversationId, event: { type: "desktop_plan_activity", revision: runtime.planWorkingRevision } });
@@ -1087,13 +1105,18 @@ export class PiManager {
     if (request.action === "update_checklist") {
       const current = this.store.getConversation(conversationId).plan;
       const params = request.params as JsonObject | undefined;
-      if (params?.plan === undefined && params?.execution === undefined && params?.explanation === undefined && params?.mark === undefined && params?.status === undefined) return { plan: current ?? null };
+      if (params?.plan === undefined && params?.execution === undefined && params?.explanation === undefined && params?.mark === undefined && params?.status === undefined && params?.reason === undefined) return { plan: current ?? null };
+      const runtime = this.runtimes.get(conversationId);
+      if (runtime?.runAborted) throw new Error("Обновление чеклиста отменено пользователем.");
       const plan = updatedPlan(params!, current);
       await this.updateConversation(conversationId, { plan });
-      const runtime = this.runtimes.get(conversationId);
-      if (runtime) {
-        const alreadyWorking = current !== undefined && runtime.planWorkingRevision === current.revision;
-        runtime.planWorkingRevision = confirmedPlanRevision(alreadyWorking ? { ...params!, execution: plan.execution } : params!, plan, Boolean(runtime.snapshot?.state.isStreaming));
+      const latest = this.store.getConversation(conversationId).plan;
+      if (latest?.revision !== plan.revision) return { plan: latest ?? null };
+      if (runtime && this.runtimes.get(conversationId) === runtime && !runtime.runAborted) {
+        const continuing = params?.execution !== "paused" && current !== undefined
+          && runtime.planWorkingRevision === current.revision;
+        runtime.planWorkingRevision = confirmedPlanRevision({ ...params, continuing }, plan,
+          Boolean(runtime.snapshot?.state.isStreaming && !runtime.snapshot.state.isCompacting));
         if (runtime.snapshot) runtime.snapshot.planWorkingRevision = runtime.planWorkingRevision;
         this.publish("pi:event", { conversationId, event: { type: "desktop_plan_activity", revision: runtime.planWorkingRevision } });
       }
@@ -1945,7 +1968,7 @@ export class PiManager {
       const intendedContinuation = Boolean(runtime.planContinuationQueued)
         && plan?.steps.some(step => step.status === "in_progress");
       runtime.planWorkingRevision = plan && (plan.revision === runtime.pendingPlanStartRevision || continuingPlan || intendedContinuation)
-        ? confirmedPlanRevision({ execution: "active" }, plan, true) : undefined;
+        ? confirmedPlanRevision({ execution: "active", continuing: Boolean(continuingPlan) }, plan, true) : undefined;
       runtime.pendingPlanStartRevision = undefined;
       runtime.planContinuationQueued = undefined;
       if (runtime.snapshot) runtime.snapshot.planWorkingRevision = runtime.planWorkingRevision;
@@ -1966,6 +1989,7 @@ export class PiManager {
     } else if (event.type === "agent_settled") {
       if (runtime.activeRun?.pause && event.aborted === true) runtime.runAborted = true;
       runtime.planWorkingRevision = undefined;
+      if (runtime.snapshot) runtime.snapshot.planWorkingRevision = undefined;
       // A finished run stays marked until the chat is opened again: whoever is
       // reading another chat needs to see which one reported back.
       const unreadResult = this.store.snapshot().activeConversationId === conversationId

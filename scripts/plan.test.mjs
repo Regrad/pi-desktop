@@ -80,7 +80,7 @@ test("continuation requires explicit execution, respects pause and inactive goal
   assert.equal(canContinuePlan(active), true);
   assert.equal(updatedPlan({ plan: [step("Revised")] }, active).execution, "active");
   assert.equal(updatedPlan({ plan: [step("Revised")] }, proposed).execution, "paused");
-  assert.deepEqual(active.steps, proposed.steps);
+  assert.deepEqual(active.steps, [step("Investigate", "in_progress")]);
   for (const status of ["active", "paused", "blocked", "budget_limited"]) assert.equal(canContinuePlan(active, { status }), false);
   assert.equal(canContinuePlan(active, { status: "complete" }), true);
   assert.equal(canContinuePlan(updatedPlan({ execution: "paused", explanation: "Need user input" }, active)), false);
@@ -88,6 +88,23 @@ test("continuation requires explicit execution, respects pause and inactive goal
   assert.equal(canContinuePlan(updatedPlan({ plan: [] }, active)), false);
   assert.equal(canContinuePlan(updatedPlan({ plan: [step("Done", "completed")], execution: "active" }, active)), false);
   assert.throws(() => updatedPlan({ execution: "unknown" }, active));
+});
+
+test("closing the current step advances an active checklist in the same revision", () => {
+  const active = updatedPlan({ plan: [step("First"), step("Second"), step("Third")], execution: "active" });
+  const second = updatedPlan({ mark: 1, status: "completed", expectedRevision: active.revision }, active);
+  assert.deepEqual(second.steps.map(item => item.status), ["completed", "in_progress", "pending"]);
+  assert.equal(second.revision, active.revision + 1);
+  const third = updatedPlan({ mark: 2, status: "skipped", reason: "Obsolete" }, second);
+  assert.equal(third.steps[2].status, "in_progress");
+  const closed = updatedPlan({ mark: 3, status: "completed" }, third);
+  assert.equal(closed.execution, "paused");
+  assert.equal(isPlanComplete(closed.steps), true);
+  const waiting = updatedPlan({ mark: 1, status: "waiting" }, active);
+  assert.equal(waiting.execution, "paused");
+  assert.deepEqual(waiting.steps.map(item => item.status), ["waiting", "pending", "pending"]);
+  const paused = updatedPlan({ mark: 1, status: "completed", execution: "paused" }, active);
+  assert.deepEqual(paused.steps.map(item => item.status), ["completed", "pending", "pending"]);
 });
 
 test("real dispatcher uses one launch for goal and checklist, prioritizes user queue and streaming", async () => {
@@ -144,11 +161,12 @@ test("actual continuation sends service RPC, not another user prompt, and rechec
   const begin = source.indexOf("): Promise<void> {", start) + "): Promise<void> {".length;
   const end = source.indexOf("\n  }", begin);
   const body = stripTypeScriptTypes(`async function send(conversationId, message, attachments, behavior, expectedGoalId, historyEdit = false, requestPlan = false, expectedPlanRevision, resumeBeforeQueue = false) {${source.slice(begin, end)}\n}`);
-  const send = new Function("canContinuePlan", "planContext", "imageAttachmentPrompt", "isPlanning", "approvedPlanning", "accessLocked", "closeAccess", `${body};return send;`)(canContinuePlan, planContext, () => "", isPlanning, approvedPlanning, accessLocked, closeAccess);
+  const send = new Function("canContinuePlan", "planContext", "imageAttachmentPrompt", "isPlanning", "approvedPlanning", "accessLocked", "closeAccess", "updatedPlan", `${body};return send;`)(canContinuePlan, planContext, () => "", isPlanning, approvedPlanning, accessLocked, closeAccess, updatedPlan);
   const chat = { access: { mode: "full" }, title: "Existing chat", plan: updatedPlan({ plan: [step("Work", "in_progress")], execution: "active" }) }, calls = [], events = [];
   const runtime = { snapshot: { state: { isStreaming: false } }, diffTracker: { covers: () => true, async beginRun() {} }, rpc: { async request(type, payload) { calls.push({ type, payload }); } } };
   let queue = [];
   const host = { startupEpochs: new Map(), async getModelServers() { return []; }, planningTransitions: new Set(), historyMutations: new Set(), runtimes: new Map([["chat", runtime]]), async ensureRuntime() { return runtime; }, async reloadPendingInstructions() {}, publish(_channel, payload) { events.push(payload.event); },
+    async updateConversation(_id, patch) { Object.assign(chat, patch); },
     store: { getConversation: () => chat, getQueuedPrompts: () => queue, async saveConversationRun() {}, async getConversationWorkspacePaths() { return []; } } };
   await send.call(host, "chat", "Service", [], undefined, undefined, false, false, chat.plan.revision);
   assert.equal(calls.length, 1); assert.equal(calls[0].type, "desktop_plan_continue");
@@ -165,6 +183,12 @@ test("actual continuation sends service RPC, not another user prompt, and rechec
   const revision = chat.plan.revision; chat.plan = updatedPlan({ plan: [] }, chat.plan);
   await send.call(host, "chat", "Service", [], undefined, undefined, false, false, revision);
   assert.equal(calls.length, 2);
+  queue = [];
+  chat.plan = { ...chat.plan, execution: "active", steps: [step("Old pending step")] };
+  await send.call(host, "chat", "Service", [], undefined, undefined, false, false, chat.plan.revision);
+  assert.equal(chat.plan.steps[0].status, "in_progress");
+  assert.equal(runtime.pendingPlanStartRevision, chat.plan.revision);
+  assert.equal(calls.length, 3);
 });
 
 test("plan continuation is not paused for turns without tools; errors and interruptions still pause", async () => {
@@ -252,7 +276,7 @@ test("actual host handler stores the checklist per chat and publishes through no
   assert.deepEqual(await handle.call(host, "one", { action: "update_checklist", params: {} }), saved);
   await assert.rejects(handle.call(host, "one", { action: "update_checklist", params: { plan: [], expectedRevision: 0 } }), /changed/);
   assert.equal(chats.get("one").plan.steps.length, 1);
-  assert.equal(runtime.planWorkingRevision, undefined, "Paused creation does not animate");
+  assert.equal(runtime.planWorkingRevision, saved.plan.revision, "A step explicitly marked current is live without automatic continuation");
   const active = await handle.call(host, "one", { action: "update_checklist", params: { execution: "active", expectedRevision: 1 } });
   assert.equal(runtime.planWorkingRevision, active.plan.revision);
   assert.equal(runtime.snapshot.planWorkingRevision, active.plan.revision);
@@ -450,7 +474,7 @@ test("mark-only writes keep the revision guard and confirm working state like pl
     assert.match(tools[0].parameters.properties[field].description, phrase, `${field} explains itself at the point of use`);
   }
   const source = readFileSync(new URL("../electron/pi-manager.ts", import.meta.url), "utf8");
-  assert.match(source, /params\?\.explanation === undefined && params\?\.mark === undefined && params\?\.status === undefined\) return \{ plan: current \?\? null \}/);
+  assert.match(source, /params\?\.explanation === undefined && params\?\.mark === undefined && params\?\.status === undefined && params\?\.reason === undefined\) return \{ plan: current \?\? null \}/);
   assert.equal(confirmedPlanRevision({ mark: 1, status: "completed" }, updatedPlan({ plan: [step("Work", "in_progress")], execution: "active" }), true), 1);
 });
 

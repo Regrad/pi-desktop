@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { confirmedPlanRevision, planIsWorking } from '../shared/plan-activity.ts';
 import { updatedPlan, isPlanComplete } from '../shared/plan.ts';
 import { approvedPlanning, isPlanning } from '../shared/planning.ts';
+import { accessLocked } from '../shared/access.ts';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 const plan = { revision: 4, execution: 'active', steps: [{ step: 'Work', status: 'in_progress' }] };
@@ -25,7 +26,7 @@ test('scheduled checklist runs confirm animation at agent_start, not during cont
     assert.equal(event.planWorkingRevision, runtime.snapshot.planWorkingRevision);
     assert.equal(runtime.pendingPlanStartRevision, undefined);
   }
-  assert.match(source, /runtime\.pendingPlanStartRevision = expectedPlanRevision/);
+  assert.match(source, /runtime\.pendingPlanStartRevision = plan\.revision/);
   const ui = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
   assert.match(ui, /planWorkingRevision: event\.planWorkingRevision/);
 });
@@ -45,7 +46,7 @@ test('technical recovery keeps the confirmed checklist across repeated agent sta
 test('recovery cannot activate an unconfirmed, changed or paused checklist', () => {
   const { invoke } = startHandler();
   for (const [current, confirmation] of [[plan, undefined], [{ ...plan, revision: 5 }, 4],
-    [{ ...plan, execution: 'paused' }, 4], [{ ...plan, steps: [] }, 4],
+    [{ ...plan, execution: 'paused' }, undefined], [{ ...plan, steps: [] }, 4],
     [{ ...plan, steps: [{ step: 'Work', status: 'completed' }] }, 4], [undefined, undefined]]) {
     const runtime = { planWorkingRevision: confirmation, snapshot: {}, activeRun: { startedAt: '2026-10-09T08:48:56Z' } };
     const event = invoke.call({ store: { getConversation: () => ({ plan: current }) } }, runtime, { type: 'agent_start' });
@@ -130,12 +131,12 @@ function manualControl() {
   const end = source.indexOf('  async removePlan(', start);
   assert.ok(start > 0 && end > start);
   const method = stripTypeScriptTypes('async function controlPlan' + source.slice(start, end).slice('  async controlPlan'.length));
-  return new Function('updatedPlan', 'isPlanComplete', 'confirmedPlanRevision', 'isPlanning', 'approvedPlanning', `${method}; return controlPlan;`)(updatedPlan, isPlanComplete, confirmedPlanRevision, isPlanning, approvedPlanning);
+  return new Function('updatedPlan', 'isPlanComplete', 'confirmedPlanRevision', 'isPlanning', 'approvedPlanning', 'accessLocked', `${method}; return controlPlan;`)(updatedPlan, isPlanComplete, confirmedPlanRevision, isPlanning, approvedPlanning, accessLocked);
 }
 
-test('manual resume confirms the current streaming run and pause releases it', async () => {
+test('manual resume confirms the current run and disabling continuation keeps the live step', async () => {
   const control = manualControl();
-  const chat = { plan: { ...plan, execution: 'paused' } };
+  const chat = { access: { mode: 'full' }, plan: { ...plan, execution: 'paused' } };
   const runtime = { snapshot: { state: { isStreaming: true, isCompacting: false } } };
   const events = [], launches = [];
   const host = {
@@ -152,13 +153,14 @@ test('manual resume confirms the current streaming run and pause releases it', a
   assert.equal(planIsWorking(chat.plan, true, events.at(-1).revision), true);
   assert.deepEqual(launches, ['chat']);
   await control.call(host, 'chat', 'pause');
-  assert.equal(runtime.planWorkingRevision, undefined);
-  assert.equal(runtime.snapshot.planWorkingRevision, undefined);
-  assert.equal(events.at(-1).revision, undefined);
-  assert.equal(planIsWorking(chat.plan, true, runtime.planWorkingRevision), false);
+  assert.equal(runtime.planWorkingRevision, chat.plan.revision);
+  assert.equal(runtime.snapshot.planWorkingRevision, chat.plan.revision);
+  assert.equal(events.at(-1).revision, chat.plan.revision);
+  assert.equal(planIsWorking(chat.plan, true, runtime.planWorkingRevision), true);
+  assert.equal(planIsWorking(chat.plan, false, runtime.planWorkingRevision), false);
 });
 
-test('manual control cannot animate idle, loading, compacting or unstarted steps', async () => {
+test('manual control cannot animate idle, loading, compacting or newly selected steps', async () => {
   const control = manualControl();
   for (const [state, steps] of [
     [{ isStreaming: false }, plan.steps],
@@ -166,7 +168,7 @@ test('manual control cannot animate idle, loading, compacting or unstarted steps
     [{ isStreaming: true, isCompacting: true }, plan.steps],
     [{ isStreaming: true }, [{ step: 'Not started', status: 'pending' }]],
   ]) {
-    const chat = { plan: { ...plan, execution: 'paused', steps } };
+    const chat = { access: { mode: 'full' }, plan: { ...plan, execution: 'paused', steps } };
     const runtime = { snapshot: { state } };
     const host = {
       store: { getConversation: () => chat }, runtimes: new Map([['chat', runtime]]),
@@ -181,7 +183,7 @@ test('manual control cannot animate idle, loading, compacting or unstarted steps
 });
 
 test('a newer plan revision during manual control cannot receive stale confirmation', async () => {
-  const chat = { plan: { ...plan, execution: 'paused' } };
+  const chat = { access: { mode: 'full' }, plan: { ...plan, execution: 'paused' } };
   const runtime = { snapshot: { state: { isStreaming: true } } };
   const events = [];
   const host = {

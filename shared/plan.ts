@@ -33,6 +33,8 @@ export const isPlanComplete = (steps: PlanStep[]) => steps.length > 0 && steps.e
 /** An open checklist still has work left; an empty or fully closed one needs neither reminders nor continuation. */
 export const isPlanOpen = (plan?: ConversationPlan) => Boolean(plan?.steps.length && !isPlanComplete(plan.steps));
 
+export const checklistProgressPolicy = 'Set the current step to in_progress before working on it, even if automatic continuation is paused. An active checklist automatically selects its first pending step when no step is current, including after completion or a skip. Read currentStep in the write result. When you are about to wait rather than proceed, pause in the same update; mark the blocked step waiting if user input is required.';
+
 export const planPolicy = "Create a checklist with update_checklist when the user requests one or when it helps keep track of substantial parts of a complex task: distinct results, dependencies between stages, and unfinished work. For simple tasks, work without a checklist; several tool calls alone do not make one necessary. Before creating a plan, investigate the task and affected systems. Plan verifiable stages and results, not individual tool calls. Use the plan to choose the next action, mark work completed only after verification, and revise steps when new evidence appears. The plan should reflect actual work, not force adherence to an obsolete approach. Mark a step as soon as it is verified instead of batching all marks to the end of the turn, otherwise the checklist stops describing reality. You may add, remove, rewrite, reorder or split steps, or revise the entire checklist, by submitting the full revised list. Previously completed steps may be reopened when new evidence requires rechecking them. Explain material changes briefly, without seeking permission for routine in-scope replanning. Five statuses exist: pending (not started), in_progress (the single step you are performing right now), waiting (blocked on the user's answer or approval), skipped (deliberately not done, with a required short reason the user sees), completed (verified done). The list is a queue in execution order: nothing above the in_progress step may stay pending, so move the step you are starting upward instead of jumping over rows, and mark anything you pass as skipped with its reason. A step that needs the user becomes waiting, and while any step waits no step may be in_progress and automatic continuation stops: set execution=paused, ask one consolidated question and end the response. Look facts up yourself instead of asking the user about them. The checklist closes only when every step is completed or skipped, and skipped steps never read as completed. Plans organize work; their existence alone does not authorize extra scope or autonomous continuation. Explicit execution=active enables continuation only within work authorized by the user. A stored plan can belong to an earlier task: prioritize the current user request, and revise or replace the plan as appropriate. If the user clears a checklist, do not recreate it for the same task unless requested; a new substantial task may justify a new plan. A pi_desktop_service_context source=plan block records checklist state at that point in history, not another user request. A short checklist tick only reports progress on a turn and is never a new instruction; treat it as a prompt to mark work you already finished. Later confirmed states supersede it.";
 
 const tickStepText = (text: string) => text.length > 80 ? `${text.slice(0, 77)}…` : text;
@@ -75,6 +77,7 @@ export function updatedPlan(params: Record<string, unknown>, current?: Conversat
   if (params.execution !== undefined && !["active", "paused"].includes(String(params.execution))) throw new Error("execution must be active or paused.");
   if (params.mark !== undefined && params.plan !== undefined) throw new Error("Use either mark for one step or plan for the whole checklist.");
   if (params.mark === undefined && params.status !== undefined) throw new Error("status writes a single marked step; submit plan to rewrite the checklist.");
+  if (params.mark === undefined && params.reason !== undefined) throw new Error("reason belongs to a marked step; use explanation for the checklist.");
   const baseSteps = current?.steps ?? [];
   const markIndex = params.mark === undefined ? undefined : Number(params.mark);
   if (markIndex !== undefined) {
@@ -98,7 +101,7 @@ export function updatedPlan(params: Record<string, unknown>, current?: Conversat
       throw new Error(`Each step needs text (1-300 characters) and status ${planStatuses.join(", ")}.`);
     }
     const reason = typeof (value as { reason?: unknown }).reason === "string" ? (value as { reason: string }).reason.trim() : undefined;
-    if (value.status === "skipped" && !reason) {
+    if (value.status === "skipped" && (!reason || reason.length > 200)) {
       throw new Error(`Step ${index + 1} is skipped: give a short reason, for example "skipped: not needed after the model change".`);
     }
     return value.status === "skipped" && reason ? { step: value.step.trim(), status: value.status, reason }
@@ -112,7 +115,12 @@ export function updatedPlan(params: Record<string, unknown>, current?: Conversat
   // A step waiting on the user freezes continuation, and a fully closed list has nothing to run.
   const live = steps.some(step => step.status === "pending" || step.status === "in_progress");
   const frozen = steps.some(step => step.status === "waiting");
-  return { steps, execution: live && !frozen && (params.execution ?? current?.execution) === "active" ? "active" : "paused",
+  const execution = live && !frozen && (params.execution ?? current?.execution) === "active" ? "active" : "paused";
+  if (execution === "active" && !steps.some(step => step.status === "in_progress")) {
+    const next = steps.findIndex(step => step.status === "pending");
+    if (next >= 0) steps[next] = { ...steps[next], status: "in_progress" };
+  }
+  return { steps, execution,
     explanation: typeof params.explanation === "string" ? params.explanation.trim() || undefined : current?.explanation,
     revision: (current?.revision ?? 0) + 1, updatedAt: new Date().toISOString() };
 }
