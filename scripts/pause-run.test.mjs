@@ -125,12 +125,27 @@ async function fixture(t, mode) {
     }`);
   const captured = [];
   const events = [];
+  const working = [];
+  let finishColdResume;
   const chunk = (delta, finish_reason = null) => `data: ${JSON.stringify({ id: "fixture", object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason }] })}\n\n`;
   const server = http.createServer(async (req, res) => {
+    if (req.method === "GET") {
+      if (mode === "thinking-cold-resume" && req.url.endsWith("/metrics")) {
+        res.setHeader("Content-Type", "application/json");
+        res.end(JSON.stringify({ live: { state: "reading", prompt_read: 250, prompt_total: 1000 } }));
+      } else { res.writeHead(404); res.end(); }
+      return;
+    }
     const chunks = [];
     for await (const data of req) chunks.push(data);
     captured.push(JSON.parse(Buffer.concat(chunks).toString()));
-    res.writeHead(200, { "Content-Type": "text/event-stream" });
+    const startStream = () => res.writeHead(200, { "Content-Type": "text/event-stream" });
+    const finish = () => res.end(chunk({ role: "assistant", content: "Completed after resume" }, "stop") + "data: [DONE]\n\n");
+    if (mode === "thinking-cold-resume" && captured.length === 2) {
+      finishColdResume = () => { startStream(); finish(); };
+      return;
+    }
+    startStream();
     if (captured.length === 1 && mode.startsWith("thinking")) {
       res.write(chunk({ role: "assistant", reasoning_content: "UNFINISHED_THOUGHT" }));
     } else if (captured.length === 1) {
@@ -139,7 +154,7 @@ async function fixture(t, mode) {
       }));
       res.end(chunk({ role: "assistant", tool_calls }) + chunk({}, "tool_calls") + "data: [DONE]\n\n");
     } else {
-      res.end(chunk({ role: "assistant", content: "Completed after resume" }, "stop") + "data: [DONE]\n\n");
+      finish();
     }
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
@@ -147,14 +162,17 @@ async function fixture(t, mode) {
     baseUrl: `http://127.0.0.1:${server.address().port}/v1`, api: "openai-completions", apiKey: "fixture",
     models: [{ id: "fixture", name: "fixture", reasoning: true, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 32768, maxTokens: 256 }],
   } } }));
-  const rpc = new PiRpcProcess({
+  const createRpc = sessionFile => new PiRpcProcess({
     executablePath: process.env.PI_TEST_EXECUTABLE || process.execPath,
     enginePath: path.join(appRoot, "resources/pi-engine/worker.mjs"),
-    cwd: folder, agentDir, sessionsDir: path.join(folder, "sessions"), sessionId: "pause-fixture",
-    provider: "fixture", model: "fixture", thinkingLevel: "medium", isolatedExtensions: [extension],
-    mcpEntryPath: "unused", mcpDirectTools: [], onExtensionUi() {}, onExit() {},
+    cwd: folder, agentDir, sessionsDir: path.join(folder, "sessions"), sessionId: "pause-fixture", sessionFile,
+    provider: "fixture", model: "fixture", thinkingLevel: "medium", isolatedExtensions: [extension,
+      ...(mode === "thinking-cold-resume" ? [path.join(appRoot, "resources/pi-llama-generation-speed/index.js")] : [])],
+    mcpEntryPath: "unused", mcpDirectTools: [], onExit() {},
+    onExtensionUi(request) { if (request.method === "setWorkingMessage") working.push(request.workingText); },
     onEvent(event) { events.push(event); },
   });
+  let rpc = createRpc();
   t.after(async () => {
     await rpc.stop();
     server.closeAllConnections();
@@ -171,7 +189,16 @@ async function fixture(t, mode) {
   };
   await rpc.start();
   await rpc.request("prompt", { message: "Perform the fixture task" });
-  return { rpc, captured, events, wait, log, release };
+  return { rpc, captured, events, wait, log, release, working,
+    async restart(sessionFile) {
+      await rpc.stop();
+      working.length = 0;
+      rpc = createRpc(sessionFile);
+      await rpc.start();
+      return rpc;
+    },
+    finishColdResume() { finishColdResume(); },
+  };
 }
 
 test("pause cancels thinking immediately and resumes the existing task without adding text", { timeout: 20000 }, async t => {
@@ -193,6 +220,25 @@ test("pause cancels thinking immediately and resumes the existing task without a
   assert.equal(f.captured[1].messages.filter(message => message.role === "user").length, 1);
   assert.doesNotMatch(JSON.stringify(f.captured[1]), /UNFINISHED_THOUGHT|user clicked Continue|Resume the interrupted task/);
   assert.equal(f.events.filter(event => event.type === "agent_settled").length, 2);
+});
+
+test("restarting a paused worker still reports context processing before the first token", { timeout: 20000 }, async t => {
+  const f = await fixture(t, "thinking-cold-resume");
+  await f.wait(() => f.events.some(event => event.assistantMessageEvent?.type === "thinking_delta"));
+  await f.rpc.request("desktop_pause");
+  await f.wait(() => f.events.some(event => event.type === "agent_settled"));
+  const { sessionFile } = await f.rpc.request("get_state");
+  const rpc = await f.restart(sessionFile);
+  const resumed = rpc.request("desktop_pause_resume");
+  // Observe the RPC result even if the progress assertion times out first.
+  resumed.catch(() => {});
+  await f.wait(() => f.captured.length === 2 && f.working.some(line => /25%/.test(line ?? "")));
+  assert.equal(f.captured[1].return_progress, true);
+  assert.equal(f.captured[1].messages.filter(message => message.role === "user").length, 1);
+  f.finishColdResume();
+  await resumed;
+  await f.wait(() => f.working.at(-1) === undefined);
+  assert.equal(f.captured.length, 2);
 });
 
 test("pause lets a running tool finish and preserves its result without replay", { timeout: 20000 }, async t => {

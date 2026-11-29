@@ -314,7 +314,7 @@ export default function piLlamaGenerationSpeed(pi) {
   // During cache preparation its stream can be silent; slots still report work.
   // This is explicitly server telemetry, and only one active task is usable.
   const startSlotPrefill = state => {
-    if (!state.gufoSlots || state.sawOutput || state.prefill.fromStream) return;
+    if (!current(state) || !state.gufoSlots || state.final || state.sawOutput || state.prefill.fromStream) return;
     state.metricsTimer = setTimeout(() => void pollSlotPrefill(state), SLOT_POLL_MS);
   };
   const pollSlotPrefill = async state => {
@@ -334,19 +334,25 @@ export default function piLlamaGenerationSpeed(pi) {
         if (task === undefined || (state.prefill.slotTask !== undefined && state.prefill.slotTask !== task)) {
           clearPrefill(state); return;
         }
-        state.prefill.slotTask = task;
         const total = countValue(slot.n_prompt_tokens);
         const cached = countValue(slot.n_prompt_tokens_cache);
         const processed = countValue(slot.n_prompt_tokens_processed);
         const decoded = countValue(slot.next_token?.[0]?.n_decoded);
-        if (decoded === undefined || decoded > 0) { clearPrefill(state); return; }
-        state.prefill.fromSlots = true;
-        // A fully accounted prompt with no token yet includes preparation and
-        // first-token work. Calling it 100% would falsely imply that work ended.
-        const line = total > 0 && cached !== undefined && processed !== undefined && cached + processed < total
-          ? prefillProgressLine({ total, processed: cached + processed, elapsedMs: 0 }).replace("Prefilling...", "Server prompt processing...")
-          : "Server: preparing context…";
-        showPrefillLine(state, line);
+        if (decoded === 0) {
+          state.prefill.slotTask = task;
+          state.prefill.fromSlots = true;
+          // A fully accounted prompt with no token yet includes preparation and
+          // first-token work. Calling it 100% would falsely imply that work ended.
+          const line = total > 0 && cached !== undefined && processed !== undefined && cached + processed < total
+            ? prefillProgressLine({ total, processed: cached + processed, elapsedMs: 0 }).replace("Prefilling...", "Server prompt processing...")
+            : "Server: preparing context…";
+          showPrefillLine(state, line);
+        } else if (state.prefill.slotTask !== undefined) {
+          clearPrefill(state);
+          return;
+        }
+        // An earlier request may still be generating when this one is queued.
+        // Wait for prompt counters before binding this response to a slot task.
       } else clearPrefill(state);
       state.metricsTimer = setTimeout(() => void pollSlotPrefill(state), SLOT_POLL_MS);
     } catch { if (!state.prefill.fromStream) clearPrefill(state); }
@@ -637,7 +643,7 @@ export default function piLlamaGenerationSpeed(pi) {
     showIdle();
   });
 
-  pi.on("before_agent_start", (_event, ctx) => {
+  const beginRun = (_event, ctx) => {
     stopResponses();
     epoch++;
     ui = ctx.ui;
@@ -650,6 +656,11 @@ export default function piLlamaGenerationSpeed(pi) {
     // mid-prefill (aborted request, server error).
     clearWorking();
     showIdle();
+  };
+  pi.on("before_agent_start", beginRun);
+  pi.on("agent_start", (event, ctx) => {
+    // Context-only resume bypasses before_agent_start to preserve the saved prompt.
+    if (!agentRunning) beginRun(event, ctx);
   });
 
   pi.on("turn_end", (_event, ctx) => {

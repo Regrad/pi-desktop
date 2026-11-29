@@ -435,6 +435,20 @@ test("Gufo slot prefill stops at ambiguity or task changes and stream progress w
   await h.close(three);
 });
 
+test("Gufo keeps looking for prompt progress when the previous task is still generating", async t => {
+  let slots = slot(30, 11);
+  const h = harness(t, () => json(slots), { owner: "gufo" });
+  const stream = await h.open(undefined, { model: "fixture-model" });
+  await settle(); await h.tick(750);
+  assert.equal(h.working.at(-1), undefined, "The previous request is not prefill for this request");
+  slots = slot(0, 12, { n_prompt_tokens: 100, n_prompt_tokens_cache: 10, n_prompt_tokens_processed: 30 });
+  await h.tick(750);
+  assert.match(h.working.at(-1) ?? "", /40%/);
+  h.emit(stream, chunk("answer")); await settle();
+  assert.equal(h.working.at(-1), undefined);
+  await h.close(stream);
+});
+
 test("prefill remains visible while the completion server withholds HTTP headers", async t => {
   let releaseHeaders;
   const h = harness(t, () => json(bareSlot), {
