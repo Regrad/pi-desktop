@@ -35,6 +35,7 @@ function fixture({ working = false, goalMode = false, primaryAction = "send", in
     readingHistory: false,
     autoScrollRef: { current: false },
     quotedHistoryPrompt: text => text,
+    reviewNotes: [], formatReviewNotes: text => text, setReviewDrafts: noop,
     setInput: value => { draft = value; },
     changeInput: value => { draft = typeof value === "function" ? value(draft) : value; },
     setAttachments: noop, setHistoryQuotes: noop, setGoalMode: noop, setPlanMode: noop,
