@@ -687,6 +687,70 @@ button:not(:disabled) {
     Consolas,
     monospace;
 }
+.chat-code {
+  max-width: 100%;
+  min-width: 0;
+  margin: 10px 0 14px;
+  overflow: clip;
+  border: 1px solid #dfe3db;
+  border-radius: 10px;
+  background: #fafbf8;
+  color: #272b27;
+}
+.chat-code-toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 7px 4px 12px;
+  border-bottom: 1px solid #e4e8df;
+  background: #eef1ea;
+  font: 600 12px / 1.4 -apple-system, system-ui, "Segoe UI", sans-serif;
+}
+.chat-code-language, .chat-code-actions { display: flex; align-items: center; gap: 6px; }
+.chat-code-language { min-width: 0; }
+.chat-code-language svg { flex-shrink: 0; color: #576c59; }
+.chat-code-language span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-code-actions button {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: #4d574d;
+}
+.chat-code-actions button:hover { background: #e0e7dd; }
+.chat-code-actions button[aria-pressed="true"], .chat-code-actions button[data-copy-state="copied"] {
+  background: #dce8da;
+  color: #285b36;
+}
+.chat-code-actions button[data-copy-state="failed"] { color: var(--tool-error); }
+.chat-code :is(button, pre):focus-visible { outline: 2px solid #53745a; outline-offset: -2px; }
+.chat-code pre {
+  margin: 0;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  overflow: auto;
+  white-space: pre;
+  overflow-wrap: normal;
+  font: 12.5px / 1.55 "Cascadia Code", Consolas, monospace;
+  tab-size: 4;
+}
+.chat-code.is-wrapped pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.chat-code-syntax :is(.hljs-keyword, .hljs-selector-tag, .hljs-doctag, .hljs-meta) { color: #694a91; }
+.chat-code-syntax :is(.hljs-string, .hljs-regexp, .hljs-addition) { color: #316146; }
+.chat-code-syntax :is(.hljs-number, .hljs-literal, .hljs-built_in) { color: #935320; }
+.chat-code-syntax :is(.hljs-title, .hljs-type, .hljs-section) { color: #255d92; }
+.chat-code-syntax :is(.hljs-variable, .hljs-attribute, .hljs-attr, .hljs-deletion) { color: #925042; }
+.chat-code-syntax :is(.hljs-comment, .hljs-quote) { color: #676d64; }
 .assistant-message a {
   color: #2667a9;
 }

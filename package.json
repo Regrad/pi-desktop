@@ -58,6 +58,7 @@
     "cross-env": "10.1.0",
     "electron": "44.1.0",
     "electron-builder": "26.15.3",
+    "highlight.js": "11.12.0",
     "typescript": "7.0.2",
     "vite": "8.2.2",
     "wait-on": "9.0.4"

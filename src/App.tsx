@@ -59,6 +59,7 @@ import {
 import type { ReactNode, RefObject, SetStateAction } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { ChatCodeBlock, StreamingChatCodeBlock } from "./ChatCodeBlock";
 import type { Plugin } from "unified";
 import { applyAssistantMessageDelta } from "../shared/live-message";
 import { GoalPanel } from "./GoalPanel";
@@ -757,9 +758,7 @@ function StreamingMarkdown({ text }: { text: string }) {
       components={{
         img: ({ src, alt, title }) => <PreviewImage className="content-image" src={src} alt={alt} title={title} />,
         a: ({ href, children }) => <MediaLink href={href}>{children}</MediaLink>,
-        code: ({ children, className }) => (
-          <code className={className}>{children}</code>
-        ),
+        pre: StreamingChatCodeBlock,
         table: ({ children }) => (
           <div className="markdown-table-wrap">
             <table>{children}</table>
@@ -904,9 +903,7 @@ function Markdown({ text }: { text: string }) {
       components={{
         img: ({ src, alt, title }) => <PreviewImage className="content-image" src={src} alt={alt} title={title} />,
         a: ({ href, children, title, className }) => <MediaLink href={href} title={title} className={className}>{children}</MediaLink>,
-        code: ({ children, className }) => (
-          <code className={className}>{children}</code>
-        ),
+        pre: ChatCodeBlock,
         table: ({ children }) => (
           <div className="markdown-table-wrap">
             <table>{children}</table>
