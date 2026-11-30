@@ -36,6 +36,7 @@ export interface ConversationRecord {
   title: string;
   titleIsPlaceholder?: boolean;
   sessionFile?: string;
+  worktree?: import("./workspace-tools.js").ConversationWorktree;
   createdAt: string;
   updatedAt: string;
   model?: string;
@@ -462,6 +463,11 @@ export interface PiDesktopApi {
     folderPaths: string[],
   ): Promise<ProjectRecord>;
   createConversation(projectId?: string): Promise<ConversationSnapshot>;
+  forkConversation(conversationId: string, entryId: string): Promise<ConversationRecord>;
+  getWorktreeOptions(projectId: string): Promise<import("./workspace-tools.js").WorktreeOptions>;
+  createWorktreeConversation(projectId: string, baseBranch: string): Promise<ConversationRecord>;
+  searchWorkspaceFiles(conversationId: string, query: string): Promise<import("./workspace-tools.js").WorkspaceFile[]>;
+  previewWorkspaceFile(conversationId: string, file: string): Promise<import("./workspace-tools.js").WorkspaceFilePreview>;
   openConversation(conversationId: string, tail?: boolean): Promise<ConversationSnapshot>;
   getChatHistory(conversationId: string, request?: import("./chat-history.js").ChatHistoryRequest): Promise<import("./chat-history.js").ChatHistoryPage>;
   deleteConversation(conversationId: string): Promise<boolean>;

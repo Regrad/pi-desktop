@@ -2,6 +2,7 @@ import { Worker } from "node:worker_threads";
 import type { SessionInfo } from "@earendil-works/pi-coding-agent";
 import type { ConversationSnapshot } from "../shared/types.js";
 import type { ChatHistoryPage, ChatHistoryRequest } from "../shared/chat-history.js";
+import type { historyWorkState } from "../shared/history-work-state.js";
 
 export interface SessionPreview {
   messages: unknown[];
@@ -17,6 +18,7 @@ export interface SessionPreview {
 export type SessionReadRequest =
   | { kind: "preview"; file: string; cwd: string; sessionDir: string; tail?: boolean }
   | { kind: "history"; file: string; cwd: string; sessionDir: string; page?: ChatHistoryRequest }
+  | { kind: "fork"; file: string; cwd: string; entryId: string; destination: string; id: string }
   | { kind: "tail"; file: string }
   | { kind: "list"; cwd: string; sessionDir: string };
 
@@ -93,6 +95,9 @@ export function readChatHistory(file: string, cwd: string, sessionDir: string, p
 }
 export function readChatTail(file: string, signal?: AbortSignal) {
   return readSession<ChatHistoryPage | undefined>({ kind: "tail", file }, signal);
+}
+export function forkChatSession(file: string, cwd: string, entryId: string, destination: string, id: string) {
+  return readSession<ReturnType<typeof historyWorkState>>({ kind: "fork", file, cwd, entryId, destination, id });
 }
 export function listSessions(cwd: string, sessionDir: string, signal?: AbortSignal) {
   return readSession<SessionInfo[]>({ kind: "list", cwd, sessionDir }, signal);

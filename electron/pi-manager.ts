@@ -11,6 +11,9 @@ import { canResumeRun } from "../shared/run-state.js";
 import { selectConfiguredModel } from "../shared/model-selection.js";
 import { notebookUsage, updatedNotebook } from "../shared/notebook.js";
 import { StatePersistenceError } from "./atomic-state.js";
+import { createWorktree, discardNewWorktree, previewWorkspaceFile, searchWorkspaceFiles, worktreeOptions } from "./workspace-tools.js";
+import type { ConversationWorktree } from "../shared/workspace-tools.js";
+import { translateUi } from "../shared/interface-language.js";
 import type { SkillsStore } from "./skills-store.js";
 import type { SkillsCommand } from "../shared/skills.js";
 import { imageAttachmentPrompt, historyImageAttachments } from "../shared/image-attachments.js";
@@ -44,7 +47,7 @@ import {
   type ModelFileSnapshot,
 } from "./run-diff-tracker.js";
 import { getSessionManager } from "./pi-sdk.js";
-import { readChatHistory, readChatTail, readSessionPreview, stopSessionReads } from "./session-read.js";
+import { forkChatSession, readChatHistory, readChatTail, readSessionPreview, stopSessionReads } from "./session-read.js";
 import { chatMessageWindow, type ChatHistoryRequest } from "../shared/chat-history.js";
 import { applyAssistantMessageDelta } from "../shared/live-message.js";
 
@@ -186,6 +189,63 @@ export class PiManager {
     this.openingPreview?.abort();
     const conversation = await this.store.createConversation(projectId);
     return this.previewConversation(conversation);
+  }
+
+  async forkConversation(conversationId: string, entryId: string): Promise<ConversationRecord> {
+    const source = this.store.getConversation(conversationId);
+    if (!source.sessionFile || !existsSync(source.sessionFile)) throw new Error("Сообщение ещё не сохранено.");
+    const file = this.store.assertManagedSessionFile(source.sessionFile);
+    const sourceCwd = await this.store.getConversationWorkingDirectory(source);
+    return this.store.createConversation(source.projectId, async conversation => {
+      conversation.worktree = source.worktree;
+      const cwd = source.projectId ? sourceCwd : await this.store.getConversationWorkingDirectory(conversation);
+      const folder = this.store.getSessionDir(cwd, conversation.id);
+      const destination = this.store.assertManagedSessionFile(path.join(folder, `${conversation.id}.jsonl`));
+      Object.assign(conversation, await forkChatSession(file, cwd, entryId, destination, conversation.id), {
+        sessionFile: destination,
+        title: translateUi("Ветка «{0}»", this.store.getInterfaceLanguage(), source.title),
+        titleIsPlaceholder: false,
+        provider: source.provider,
+        model: source.model,
+        thinkingLevel: source.thinkingLevel,
+      });
+    });
+  }
+
+  private assertLocalWorkspace(): void {
+    if (this.remoteRuntime) throw new Error("Эта операция доступна на компьютере с проектом.");
+  }
+
+  async getWorktreeOptions(projectId: string) {
+    this.assertLocalWorkspace();
+    return worktreeOptions(this.store.getProject(projectId).path);
+  }
+
+  async createWorktreeConversation(projectId: string, baseBranch: string): Promise<ConversationRecord> {
+    this.assertLocalWorkspace();
+    const project = this.store.getProject(projectId);
+    let worktree: ConversationWorktree | undefined;
+    try {
+      return await this.store.createConversation(projectId, async conversation => {
+        worktree = await createWorktree(project.path, this.store.dataDir, conversation.id, baseBranch);
+        conversation.worktree = worktree;
+      });
+    } catch (error) {
+      if (worktree) await discardNewWorktree(project.path, worktree).catch(() => {});
+      throw error;
+    }
+  }
+
+  async searchWorkspaceFiles(conversationId: string, query: string) {
+    this.assertLocalWorkspace();
+    const roots = await this.store.getConversationWorkspacePaths(this.store.getConversation(conversationId));
+    return searchWorkspaceFiles(roots, query);
+  }
+
+  async previewWorkspaceFile(conversationId: string, file: string) {
+    this.assertLocalWorkspace();
+    const roots = await this.store.getConversationWorkspacePaths(this.store.getConversation(conversationId));
+    return previewWorkspaceFile(roots, file);
   }
 
   async getModelServers(force = false) {
@@ -1737,9 +1797,10 @@ export class PiManager {
       : undefined;
     // Запуск в несуществующей папке дал бы лишь непонятную ошибку движка.
     // В удалённом режиме рабочая папка находится на клиентском компьютере.
-    if (project && !this.remoteRuntime) await this.store.assertProjectAvailable(project.id);
+    if (conversation.worktree && !existsSync(cwd)) throw new Error("Рабочая копия этого чата отсутствует.");
+    if (project && !conversation.worktree && !this.remoteRuntime) await this.store.assertProjectAvailable(project.id);
     const appendSystemPrompt =
-      project && project.paths.length > 1
+      project && !conversation.worktree && project.paths.length > 1
         ? [
             "Additional directories supplied by the user for this project:",
             ...project.paths.slice(1).map((projectPath) => `- ${projectPath}`),

@@ -1378,7 +1378,7 @@ export class DataStore {
     return structuredClone(project);
   }
 
-  async createConversation(projectId?: string): Promise<ConversationRecord> {
+  async createConversation(projectId?: string, prepare?: (conversation: ConversationRecord) => Promise<void>): Promise<ConversationRecord> {
     if (projectId) this.getProject(projectId);
     const now = new Date().toISOString();
     const conversation: ConversationRecord = {
@@ -1391,10 +1391,20 @@ export class DataStore {
       updatedAt: now,
       status: "idle",
     };
+    if (prepare) await prepare(conversation);
+    const previous = { projectId: this.state.activeProjectId, conversationId: this.state.activeConversationId };
     this.state.conversations.unshift(conversation);
     this.state.activeProjectId = projectId;
     this.state.activeConversationId = conversation.id;
-    await this.save();
+    try { await this.save(); }
+    catch (error) {
+      this.state.conversations = this.state.conversations.filter(item => item.id !== conversation.id);
+      if (this.state.activeConversationId === conversation.id) {
+        this.state.activeProjectId = previous.projectId;
+        this.state.activeConversationId = previous.conversationId;
+      }
+      throw error;
+    }
     return structuredClone(conversation);
   }
 
@@ -1435,6 +1445,7 @@ export class DataStore {
   async getConversationWorkingDirectory(
     conversation: ConversationRecord,
   ): Promise<string> {
+    if (conversation.worktree && !this.sharedDataDir) return conversation.worktree.path;
     if (conversation.projectId && !this.sharedDataDir)
       return this.getProject(conversation.projectId).path;
     const workspace = path.join(
@@ -1448,6 +1459,7 @@ export class DataStore {
   async getConversationWorkspacePaths(
     conversation: ConversationRecord,
   ): Promise<string[]> {
+    if (conversation.worktree && !this.sharedDataDir) return [conversation.worktree.path];
     if (conversation.projectId)
       return [...this.getProject(conversation.projectId).paths];
     if (this.sharedDataDir) return this.remoteRoots?.length ? [...this.remoteRoots] : ["C:\\"];

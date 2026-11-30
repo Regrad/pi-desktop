@@ -33,6 +33,11 @@ const api: PiDesktopApi = {
   setProjectFolders: (projectId, folderPaths) =>
     ipcRenderer.invoke("desktop:set-project-folders", projectId, folderPaths),
   createConversation: (projectId) => ipcRenderer.invoke("desktop:create-conversation", projectId),
+  forkConversation: (id, entryId) => ipcRenderer.invoke("desktop:fork-conversation", id, entryId),
+  getWorktreeOptions: id => ipcRenderer.invoke("desktop:worktree-options", id),
+  createWorktreeConversation: (id, branch) => ipcRenderer.invoke("desktop:create-worktree-chat", id, branch),
+  searchWorkspaceFiles: (id, query) => ipcRenderer.invoke("desktop:workspace-files", id, query),
+  previewWorkspaceFile: (id, file) => ipcRenderer.invoke("desktop:workspace-file-preview", id, file),
   openConversation: (conversationId, tail) => ipcRenderer.invoke("desktop:open-conversation", conversationId, tail),
   getChatHistory: (conversationId, request) => ipcRenderer.invoke("desktop:chat-history", conversationId, request),
   deleteConversation: (conversationId) => ipcRenderer.invoke("desktop:delete-conversation", conversationId),

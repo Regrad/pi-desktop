@@ -3615,8 +3615,7 @@ button.secondary.large {
 }
 
 .diff-panel {
-  width: min(52vw, 780px);
-  flex: 0 0 min(52vw, 780px);
+  flex: 0 0 clamp(430px, 100% - 770px, 780px);
   min-width: 430px;
   min-height: 0;
   display: flex;
@@ -3701,6 +3700,80 @@ button.secondary.large {
   display: grid;
   grid-template-columns: 44px 44px minmax(500px, 1fr);
 }
+.review-line { grid-template-columns: 28px 44px 44px minmax(420px, 1fr); }
+.review-line-action {
+  display: grid;
+  place-items: center;
+  padding: 1px;
+  margin: 1px 3px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #536a5c;
+  opacity: 0;
+}
+.review-line:hover .review-line-action, .review-line-action:focus-visible, .review-line-action.has-note { opacity: 1; }
+.review-line-action:hover, .review-line-action.has-note { background: #dbe8dd; color: #24563a; }
+.review-line-action:disabled { opacity: 0; }
+.review-line-form { padding: 8px; background: #f3f6f0; }
+.review-line-form textarea { display: block; width: 100%; padding: 8px; min-height: 64px; border: 1px solid var(--line); border-radius: 6px; resize: vertical; }
+.review-line-form > div { display: flex; gap: 8px; justify-content: flex-end; margin-top: 6px; }
+.review-line-form button, .review-draft-link, .workspace-file-preview header button, .worktree-dialog footer button {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 4px 9px;
+  background: white;
+  font-size: 12px;
+}
+.review-line-form button[type="submit"], .worktree-dialog button[type="submit"] { background: #315d43; border-color: #315d43; color: white; }
+.review-line-form button:disabled, .worktree-dialog button:disabled { opacity: .55; }
+.review-draft-link { margin-inline-start: auto; }
+.review-draft-item strong { font-weight: 650; }
+.response-actions { display: flex; align-items: center; gap: 3px; margin: 7px 0 1px; }
+.response-actions button {
+  display: grid;
+  place-items: center;
+  width: 27px;
+  height: 27px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: #68736a;
+}
+.response-actions button:disabled { opacity: .38; }
+.response-actions button:not(:disabled):hover, .response-actions button[aria-pressed="true"] { color: #315d43; background: #e7eee6; }
+.workspace-file-dialog { width: min(770px, calc(100vw - 32px)); }
+.workspace-file-dialog > header, .worktree-dialog > header, .workspace-file-preview > header { display: flex; align-items: center; gap: 9px; }
+.workspace-file-dialog > header button, .worktree-dialog > header button { margin-left: auto; }
+.workspace-file-query, .worktree-dialog select { width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 7px; background: #fafaf8; }
+.workspace-file-query { margin: 12px 0 8px; }
+.workspace-file-content { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 0; }
+.workspace-file-content.has-preview { grid-template-columns: minmax(155px, .68fr) minmax(0, 1fr); }
+.workspace-file-results, .workspace-file-preview { overflow: auto; max-height: min(52vh, 420px); }
+.workspace-file-results button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  text-align: left;
+}
+.workspace-file-results button span, .workspace-file-preview header strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.workspace-file-results svg { flex: 0 0 auto; color: #58715f; }
+.workspace-file-results button.is-current, .workspace-file-results button:hover { background: #e8eee6; }
+.workspace-file-preview { min-width: 0; border-left: 1px solid var(--line); padding-left: 10px; }
+.workspace-file-preview header { justify-content: space-between; }
+.workspace-file-preview header button { flex: 0 0 auto; }
+.workspace-file-preview pre { overflow: auto; background: #f5f6f2; padding: 9px; border-radius: 6px; }
+.workspace-file-preview img { display: block; max-width: 100%; max-height: 320px; margin: 10px auto; object-fit: contain; }
+.worktree-dialog label { display: grid; gap: 5px; }
+.worktree-dialog footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.worktree-dialog [role="alert"], .workspace-file-dialog [role="alert"] { color: var(--tool-error); overflow-wrap: anywhere; }
+.path-button svg { margin-right: 5px; vertical-align: -2px; }
 .diff-line > span {
   padding: 0 6px;
   border-right: 1px solid rgba(0, 0, 0, 0.05);
@@ -3755,6 +3828,8 @@ button.secondary.large {
   .conversation-plan {
     width: calc(100% - var(--chat-content-gutter));
   }
+}
+@media (max-width: 1180px) {
   .diff-panel {
     position: absolute;
     z-index: 30;

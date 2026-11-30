@@ -1,7 +1,10 @@
 import { parentPort, workerData } from "node:worker_threads";
-import { readFile, stat } from "node:fs/promises";
+import { mkdir, readFile, stat } from "node:fs/promises";
+import path from "node:path";
 import type { SessionManager as PiSession } from "@earendil-works/pi-coding-agent";
-import { sessionHistoryTargets } from "../shared/session-history.js";
+import { selectHistoryTarget, sessionHistoryTargets } from "../shared/session-history.js";
+import { historyWorkState } from "../shared/history-work-state.js";
+import { atomicStateWrite } from "./atomic-state.js";
 import type { SessionReadRequest, SessionPreview } from "./session-read.js";
 
 const options = workerData as { request: SessionReadRequest; keepAlive: boolean };
@@ -27,6 +30,17 @@ async function read(request: SessionReadRequest) {
     if (options.keepAlive) cached = { file: request.file, cwd: request.cwd, size, mtimeMs, manager };
   }
   const entries = manager.getBranch();
+  if (request.kind === "fork") {
+    const target = selectHistoryTarget(entries, request.entryId, false);
+    manager.createBranchedSession(target.id);
+    const header = manager.getHeader()!;
+    const branch = manager.getEntries();
+    await mkdir(path.dirname(request.destination), { recursive: true });
+    await atomicStateWrite(request.destination, [
+      { ...header, id: request.id, parentSession: request.file }, ...branch,
+    ].map(entry => JSON.stringify(entry)).join("\n") + "\n");
+    return historyWorkState(branch);
+  }
   const { sessionTranscript } = await import("./session-transcript.js");
   if (request.kind === "history") return sessionTranscript(entries, request.page);
 

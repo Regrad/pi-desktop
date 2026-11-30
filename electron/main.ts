@@ -229,6 +229,11 @@ function registerIpc(): void {
   ipcMain.handle("desktop:create-conversation", (_event, projectId?: string) =>
     piManager.createConversation(projectId),
   );
+  ipcMain.handle("desktop:fork-conversation", (_event, id: string, entryId: string) => piManager.forkConversation(id, entryId));
+  ipcMain.handle("desktop:worktree-options", (_event, id: string) => piManager.getWorktreeOptions(id));
+  ipcMain.handle("desktop:create-worktree-chat", (_event, id: string, branch: string) => piManager.createWorktreeConversation(id, branch));
+  ipcMain.handle("desktop:workspace-files", (_event, id: string, query: string) => piManager.searchWorkspaceFiles(id, query));
+  ipcMain.handle("desktop:workspace-file-preview", (_event, id: string, file: string) => piManager.previewWorkspaceFile(id, file));
   ipcMain.handle("desktop:open-conversation", (_event, conversationId: string, tail?: boolean) =>
     piManager.openConversation(conversationId, tail),
   );

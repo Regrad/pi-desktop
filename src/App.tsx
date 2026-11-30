@@ -22,6 +22,7 @@ import {
   FolderCog,
   FolderOpen,
   Gauge,
+  GitBranch,
   Keyboard,
   Menu,
   MessageSquarePlus,
@@ -60,6 +61,10 @@ import type { ReactNode, RefObject, SetStateAction } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ChatCodeBlock, StreamingChatCodeBlock } from "./ChatCodeBlock";
+import { ResponseActions, useResponseSpeech } from "./ResponseActions";
+import { DiffReview, ReviewDraft, formatReviewNotes, type ReviewNote } from "./DiffReview";
+import { WorkspaceFileDialog, WorktreeDialog } from "./WorkspaceDialogs";
+import type { WorkspaceFile } from "../shared/workspace-tools";
 import type { Plugin } from "unified";
 import { applyAssistantMessageDelta } from "../shared/live-message";
 import { GoalPanel } from "./GoalPanel";
@@ -114,7 +119,6 @@ import type {
   ExtensionState,
   ExtensionUiRequest,
   ExtensionWidgetState,
-  DiffHunk,
   ModelInfo,
   ModuleSettings,
   ProjectInstructions,
@@ -1543,79 +1547,6 @@ function WorkingIndicator({
     <span className="working-frame">{frames[index] ?? frames[0]}</span>
   ) : (
     <span className="spinner" />
-  );
-}
-
-function DiffHunkView({ hunk }: { hunk: DiffHunk }) {
-  let oldLine = hunk.oldStart;
-  let newLine = hunk.newStart;
-  return (
-    <div className="diff-hunk">
-      <div className="diff-hunk-header">
-        @@ −{hunk.oldStart},{hunk.oldLines} +{hunk.newStart},{hunk.newLines} @@
-      </div>
-      {hunk.lines.map((line, index) => {
-        const marker = line[0] ?? " ";
-        const isAdded = marker === "+";
-        const isRemoved = marker === "-";
-        const oldNumber = isAdded ? "" : oldLine++;
-        const newNumber = isRemoved ? "" : newLine++;
-        return (
-          <div
-            className={`diff-line ${isAdded ? "added" : isRemoved ? "removed" : "context"}`}
-            key={`${index}-${line}`}
-          >
-            <span>{oldNumber}</span>
-            <span>{newNumber}</span>
-            <code>{line}</code>
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-
-function DiffPanel({ diff, onClose }: { diff: RunDiff; onClose: () => void }) {
-  return (
-    <aside className="diff-panel">
-      <header className="diff-panel-title">
-        <strong>{t("Изменения за прогон")}</strong>
-        <button className="icon-button" onClick={onClose}>
-          <X size={17} />
-        </button>
-      </header>
-      <div className="diff-panel-summary">
-        <span>
-          {diff.files.length} {pluralFiles(diff.files.length)}
-        </span>
-        <span className="diff-add">+{diff.additions}</span>
-        <span className="diff-remove">−{diff.deletions}</span>
-      </div>
-      {diff.incomplete && (
-        <div className="diff-warning">{t("Некоторые большие или двоичные файлы изменились и не показаны.")}</div>
-      )}
-      <div className="diff-files">
-        {diff.files.map((file) => (
-          <section className="diff-file" key={file.path}>
-            <div className="diff-file-head" title={file.path}>
-              <FileText size={14} />
-              <span>{file.relativePath}</span>
-              <small className="diff-add">+{file.additions}</small>
-              <small className="diff-remove">−{file.deletions}</small>
-            </div>
-            {file.hunks.map((hunk, index) => (
-              <DiffHunkView
-                hunk={hunk}
-                key={`${hunk.oldStart}-${hunk.newStart}-${index}`}
-              />
-            ))}
-          </section>
-        ))}
-        {!diff.files.length && (
-          <div className="diff-empty">{t("Текстовые файлы не изменялись.")}</div>
-        )}
-      </div>
-    </aside>
   );
 }
 
@@ -3773,6 +3704,12 @@ export default function App() {
   const [lastDuration, setLastDuration] = useState<number>();
   const [runDiff, setRunDiff] = useState<RunDiff>();
   const [diffOpen, setDiffOpen] = useState(false);
+  const [reviewDrafts, setReviewDrafts] = useState<Record<string, ReviewNote[]>>({});
+  const reviewNotes = activeConversationId ? reviewDrafts[activeConversationId] ?? [] : [];
+  const [worktreeProject, setWorktreeProject] = useState<ProjectRecord>();
+  const [filePicker, setFilePicker] = useState<{ chatId: string; mention?: { start: number; end: number; query: string } }>();
+  const [forking, setForking] = useState(false);
+  const forkPending = useRef(false);
   const [input, setInput] = useState("");
   const [historyQuotes, setHistoryQuotes] = useState<string[]>([]);
   const [historyMenu, setHistoryMenu] = useState<{ text: string; x: number; y: number }>();
@@ -3920,6 +3857,7 @@ export default function App() {
 
     [],
   );
+  const responseSpeech = useResponseSpeech(activeConversationId, message => addNotice(message, "error"));
 
   useEffect(() => {
     const query = search.trim();
@@ -4742,6 +4680,7 @@ export default function App() {
     setElapsed(0);
     setRunDiff(undefined);
     setDiffOpen(false);
+    setFilePicker(undefined);
   };
 
   const openConversation = async (conversationId: string) => {
@@ -4810,7 +4749,7 @@ export default function App() {
       }
       const issues = await refreshProjectIssues();
       const blocked = issues.find(
-        (item) => item.projectId === next.conversation.projectId,
+        (item) => !next.conversation.worktree && item.projectId === next.conversation.projectId,
       );
       if (blocked && !dismissedLocationIssues.current.has(blocked.projectId))
         setLocationIssue(blocked);
@@ -4905,6 +4844,36 @@ export default function App() {
         "error",
       );
     }
+  };
+
+  const addCreatedConversation = (conversation: ConversationRecord, open: boolean) => {
+    setConversations(current => [conversation, ...current.filter(item => item.id !== conversation.id)]);
+    if (open) void openConversation(conversation.id);
+  };
+
+  const forkAtMessage = async (conversationId: string, entryId: string) => {
+    if (forkPending.current) return;
+    forkPending.current = true;
+    setForking(true);
+    const navigation = navigationSequenceRef.current;
+    try {
+      const conversation = await window.piDesktop.forkConversation(conversationId, entryId);
+      addCreatedConversation(conversation, navigationSequenceRef.current === navigation);
+    } catch (error) { addNotice(error instanceof Error ? error.message : String(error), "error"); }
+    finally { forkPending.current = false; setForking(false); }
+  };
+
+  const insertProjectFile = (file: WorkspaceFile) => {
+    if (!filePicker || activeIdRef.current !== filePicker.chatId) return;
+    const draft = inputRef.current;
+    const { start, end } = filePicker.mention ?? { start: draft.length, end: draft.length };
+    const before = draft.slice(0, start), after = draft.slice(end);
+    const reference = `\`${file.path}\``;
+    const left = before && !/\s$/.test(before) ? `${before} ` : before;
+    const added = `${left}${reference} `;
+    changeInput(added + after);
+    setFilePicker(undefined);
+    requestAnimationFrame(() => { composerInputRef.current?.focus(); composerInputRef.current?.setSelectionRange(added.length, added.length); });
   };
 
   const showConversationMenu = (
@@ -5120,7 +5089,8 @@ export default function App() {
       return next;
     });
   };
-  const primaryAction = composerAction(working, Boolean(input.trim() || attachments.length || historyQuotes.length), snapshot?.run);
+  const hasPrompt = Boolean(input.trim() || attachments.length || historyQuotes.length || reviewNotes.length);
+  const primaryAction = composerAction(working, hasPrompt, snapshot?.run);
   const forceStop = snapshot?.run?.pause === "requested" || snapshot?.state.isCompacting;
   const controlRun = async () => {
     if (!activeConversationId || runControlPending === activeConversationId) return;
@@ -5176,7 +5146,7 @@ export default function App() {
 
   const submit = async (explainQuote?: string) => {
     if (loading) return;
-    const guardedProjectId = snapshot?.conversation.projectId;
+    const guardedProjectId = snapshot?.conversation.worktree ? undefined : snapshot?.conversation.projectId;
     const blockedProject = guardedProjectId
       ? projectIssues.find((item) => item.projectId === guardedProjectId)
       : undefined;
@@ -5186,10 +5156,12 @@ export default function App() {
     }
     const quick = explainQuote !== undefined;
     const submittedQuotes = quick ? [explainQuote] : historyQuotes;
+    const submittedNotes = quick ? [] : reviewNotes;
     const originalInput = input;
     const message = quick ? t("Объясни подробнее выделенный фрагмент.") :
-      input.trim() || (attachments.length ? t("Посмотри вложения.") : historyQuotes.length ? t("Посмотри выделенные фрагменты.") : "");
-    const text = message ? quotedHistoryPrompt(message, submittedQuotes) : "";
+      input.trim() || (submittedNotes.length ? t("Посмотри замечания к изменениям.")
+        : attachments.length ? t("Посмотри вложения.") : historyQuotes.length ? t("Посмотри выделенные фрагменты.") : "");
+    const text = message ? quotedHistoryPrompt(formatReviewNotes(message, submittedNotes), submittedQuotes) : "";
     if (!text && !quick && primaryAction === "resume") { await resumeExecution(); return; }
     if (!text || !activeConversationId || (!working && pendingRequestIdsRef.current.has(activeConversationId))) return;
     if (!working && (text === "/compact" || text.startsWith("/compact "))) {
@@ -5207,6 +5179,9 @@ export default function App() {
     const conversationId = activeConversationId;
     const submittedAttachments = quick ? [] : attachments;
     const submittedAsGoal = !quick && goalMode;
+    const restoreReviewNotes = () => {
+      if (submittedNotes.length) setReviewDrafts(current => ({ ...current, [conversationId]: [...submittedNotes, ...(current[conversationId] ?? [])] }));
+    };
     if (!working && !beginRequest(conversationId)) return;
     if (readingHistory) void loadChatHistory();
     autoScrollRef.current = true;
@@ -5214,6 +5189,7 @@ export default function App() {
       changeInput("");
       setAttachments([]);
       setHistoryQuotes([]);
+      if (submittedNotes.length) setReviewDrafts(current => ({ ...current, [conversationId]: [] }));
       setGoalMode(false);
     }
     if (working) {
@@ -5226,6 +5202,7 @@ export default function App() {
         );
         if (activeIdRef.current === conversationId) setQueuedPrompts(queued);
       } catch (error) {
+        restoreReviewNotes();
         if (!quick && activeIdRef.current === conversationId) {
           changeInput(originalInput);
           setAttachments(submittedAttachments);
@@ -5273,6 +5250,7 @@ export default function App() {
           false,
         );
     } catch (error) {
+      restoreReviewNotes();
       if (activeIdRef.current === conversationId) {
         setMessages((current) =>
           current.filter((item) => item.id !== optimistic.id),
@@ -5612,6 +5590,7 @@ export default function App() {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || filePicker || worktreeProject) return;
       if (!(event.ctrlKey || event.metaKey)) {
         if (event.key === "Escape") {
           setModelMenuOpen(false);
@@ -5631,6 +5610,9 @@ export default function App() {
       } else if (event.shiftKey && event.key.toLocaleLowerCase() === "p") {
         event.preventDefault();
         if (activeConversationId) setCommandPaletteOpen(true);
+      } else if (event.key.toLocaleLowerCase() === "p" && activeConversationId && !settingsOpen && window.piDesktop.webMode !== "remote") {
+        event.preventDefault();
+        setFilePicker({ chatId: activeConversationId });
       } else if (event.key === ",") {
         event.preventDefault();
         setSettingsOpen(true);
@@ -5641,7 +5623,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [diffOpen, extensionDialog, activeConversationId]);
+  }, [diffOpen, extensionDialog, activeConversationId, settingsOpen, filePicker, worktreeProject]);
 
   const activeProject = projects.find((item) => item.id === activeProjectId);
   const activeConversation =
@@ -5933,6 +5915,9 @@ export default function App() {
         : snapshot?.historyTargets?.find(target => target.messageIndex === messages.indexOf(originalMessage) + messageOffsetRef.current)
       : undefined;
     const canRewind = Boolean(historyTarget) && (readingHistory || historyHasLaterMessages(displayMessages, index));
+    const responseText = item.historyActions !== false && message.role === "assistant" && !isStreamingMessage && !toolCallParts(originalMessage).length
+      ? messageText(originalMessage) : "";
+    const responseKey = historyTarget?.entryId ?? messageKey(originalMessage, index);
     return (
       <>
         {visibleMessage && (
@@ -5951,6 +5936,9 @@ export default function App() {
                 {answerMedia && answerMedia.length > 0 && <div className="assistant-published-media"><ComfyMedia parts={answerMedia} /></div>}
               </div>
             )}
+            {responseText.trim() && <ResponseActions text={responseText} speaking={responseSpeech.speaking === responseKey}
+              onSpeak={() => responseSpeech.toggle(responseKey, responseText)} onError={error => addNotice(error, "error")}
+              onFork={historyTarget && activeConversationId && !forking ? () => void forkAtMessage(activeConversationId, historyTarget.entryId) : undefined} />}
             {historyTarget && activeConversationId && (historyTarget.editable || canRewind) && (
               <div className="message-history-actions">
                 {historyTarget.editable && <button title={t("Редактировать последнее сообщение")} disabled={working || historyBusy}
@@ -6160,6 +6148,10 @@ export default function App() {
 
   return (
     <div className="app-shell">
+      {filePicker && <WorkspaceFileDialog key={filePicker.chatId} conversationId={filePicker.chatId} initialQuery={filePicker.mention?.query ?? ""}
+        pickOnly={Boolean(filePicker.mention)} onFile={insertProjectFile} onClose={() => { setFilePicker(undefined); requestAnimationFrame(() => composerInputRef.current?.focus()); }} />}
+      {worktreeProject && <WorktreeDialog key={worktreeProject.id} project={worktreeProject}
+        onClose={() => setWorktreeProject(undefined)} onCreated={conversation => { setWorktreeProject(undefined); addCreatedConversation(conversation, true); }} />}
       {maskTarget && <MaskEditor key={maskTarget.id} image={maskTarget} initialMask={attachments.find(item => item.maskFor === maskTarget.id)} onClose={() => setMaskTarget(null)} onSave={mask => {
         setAttachments(current => current.some(item => item.id === maskTarget.id) ? [...current.filter(item => item.maskFor !== maskTarget.id), mask] : current);
         setMaskTarget(null);
@@ -6418,12 +6410,12 @@ export default function App() {
                 {activeProject && (
                   <button
                     className="path-button"
-                    title={t("Показать в проводнике: {0}", activeProject.path)}
+                    title={t("Показать в проводнике: {0}", activeConversation?.worktree?.path ?? activeProject.path)}
                     onClick={() =>
-                      void window.piDesktop.showItemInFolder(activeProject.path)
+                      void window.piDesktop.showItemInFolder(activeConversation?.worktree?.path ?? activeProject.path)
                     }
                   >
-                    {activeProject.name}
+                    {activeConversation?.worktree ? <><GitBranch size={13} />{t("Рабочая копия · {0}", activeConversation.worktree.baseBranch)}</> : activeProject.name}
                   </button>
                 )}
               </header>
@@ -6766,7 +6758,7 @@ export default function App() {
                       </div>
                     ))}
                   <div className="composer">
-                    {snapshot?.conversation.projectId &&
+                    {snapshot?.conversation.projectId && !snapshot.conversation.worktree &&
                       projectIssues.find(
                         (item) => item.projectId === snapshot.conversation.projectId,
                       ) && (
@@ -6801,6 +6793,9 @@ export default function App() {
                         ))}
                       </div>
                     )}
+                    <ReviewDraft notes={reviewNotes} onRemove={index => {
+                      if (activeConversationId) setReviewDrafts(current => ({ ...current, [activeConversationId]: reviewNotes.filter((_, i) => i !== index) }));
+                    }} />
                     {attachments.length > 0 && (
                       <div className="attachment-list">
                         {attachments.map((attachment) => {
@@ -6861,7 +6856,16 @@ export default function App() {
                     <textarea
                       ref={composerInputRef}
                       value={input}
-                      onChange={(event) => changeInput(event.target.value)}
+                      onChange={(event) => {
+                        const { value, selectionStart: end } = event.target;
+                        const previous = inputRef.current;
+                        changeInput(value);
+                        if (value.length <= previous.length || !activeConversationId || window.piDesktop.webMode === "remote") return;
+                        const mention = /(?:^|\s)@([^\s@]*)$/.exec(value.slice(0, end));
+                        if (!mention) return;
+                        const start = end - mention[1].length - 1;
+                        if (previous[start] !== "@") setFilePicker({ chatId: activeConversationId, mention: { start, end, query: mention[1] } });
+                      }}
                       onPaste={(event) => {
                         const imageFiles = [
                           ...event.clipboardData.files,
@@ -7055,7 +7059,7 @@ export default function App() {
                           <button
                             className="send-button"
                             title={snapshot?.run?.pause ? t("Отправить сейчас") : t("Поставить в очередь")}
-                            disabled={!input.trim() && !attachments.length && !historyQuotes.length}
+                            disabled={!hasPrompt}
                             onClick={() => void submit()}
                           >
                             <Send size={17} />
@@ -7076,7 +7080,7 @@ export default function App() {
                           title={primaryAction === "resume" ? t("Продолжить прерванную работу") : t("Отправить")}
                           aria-label={primaryAction === "resume" ? t("Продолжить") : t("Отправить")}
                           aria-busy={requestPending}
-                          disabled={requestPending || (primaryAction !== "resume" && !input.trim() && !attachments.length && !historyQuotes.length)}
+                          disabled={requestPending || (primaryAction !== "resume" && !hasPrompt)}
                           onClick={() => void submit()}
                         >
                           {primaryAction === "resume" ? <><Play size={17} /><span>{t("Продолжить")}</span></> : <Send size={17} />}
@@ -7135,8 +7139,10 @@ export default function App() {
                 </div>
               )}
             </main>
-            {diffOpen && runDiff && (
-              <DiffPanel diff={runDiff} onClose={() => setDiffOpen(false)} />
+            {diffOpen && runDiff && activeConversationId && (
+              <DiffReview key={activeConversationId} diff={runDiff} notes={reviewNotes}
+                onNotes={notes => setReviewDrafts(current => ({ ...current, [activeConversationId]: notes }))}
+                onClose={() => setDiffOpen(false)} onComposer={() => { setDiffOpen(false); composerInputRef.current?.focus(); }} />
             )}
           </>
         )}
@@ -7303,6 +7309,9 @@ export default function App() {
                   }}
                 >
                   <MessageSquarePlus size={15} />{t(" Новый чат")}</button>
+                {window.piDesktop.webMode !== "remote" && <button onClick={() => { setProjectMenu(undefined); setWorktreeProject(project); }}>
+                  <GitBranch size={15} />{t("Новый чат в рабочей копии")}
+                </button>}
                 <div className="conversation-menu-separator" />
                 <button
                   className="danger"
