@@ -341,11 +341,16 @@ export default function piLlamaGenerationSpeed(pi) {
         if (decoded === 0) {
           state.prefill.slotTask = task;
           state.prefill.fromSlots = true;
+          const accounted = cached !== undefined && processed !== undefined ? cached + processed : undefined;
+          // A newly assigned slot can publish the prompt length before cache
+          // selection. Two zero counters do not yet establish a cache miss.
           // A fully accounted prompt with no token yet includes preparation and
           // first-token work. Calling it 100% would falsely imply that work ended.
-          const line = total > 0 && cached !== undefined && processed !== undefined && cached + processed < total
-            ? prefillProgressLine({ total, processed: cached + processed, elapsedMs: 0 }).replace("Prefilling...", "Server prompt processing...")
-            : "Server: preparing context…";
+          let line = "Server: preparing context…";
+          if (total > 0 && accounted > 0 && accounted < total) {
+            line = prefillProgressLine({ total, processed: accounted, elapsedMs: 0 }).replace("Prefilling...", "Server prompt processing...");
+            if (cached > 0) line += ` · Cache reused: ${Math.round(cached / total * 100)}%`;
+          }
           showPrefillLine(state, line);
         } else if (state.prefill.slotTask !== undefined) {
           clearPrefill(state);

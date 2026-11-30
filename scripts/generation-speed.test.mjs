@@ -400,12 +400,18 @@ const shownLines = working => working.filter(line => line !== undefined);
 
 test("Gufo prefill uses one active slot among idle sessions before output arrives", async t => {
   const live = { id: 0, id_task: 1846, is_processing: true, n_prompt_tokens: 8000,
-    n_prompt_tokens_cache: 1000, n_prompt_tokens_processed: 1000, next_token: [{ n_decoded: 0 }] };
+    n_prompt_tokens_cache: 0, n_prompt_tokens_processed: 0, next_token: [{ n_decoded: 0 }] };
   const h = harness(t, () => json([live, { id: 1, is_processing: false }]), { owner: "gufo" });
   const stream = await h.open(undefined, { model: "fixture-model" });
   await settle(); await h.tick(750);
-  assert.match(h.working.at(-1), /Server prompt processing.*25%/);
-  live.n_prompt_tokens_processed = 7000;
+  assert.equal(h.working.at(-1), "Server: preparing context…", "A slot's initial zeros do not indicate a cache miss");
+  live.n_prompt_tokens_cache = 4000;
+  await h.tick(750);
+  assert.match(h.working.at(-1), /Server prompt processing.*50% · Cache reused: 50%/);
+  live.n_prompt_tokens_processed = 1000;
+  await h.tick(750);
+  assert.match(h.working.at(-1), /Server prompt processing.*63% · Cache reused: 50%/);
+  live.n_prompt_tokens_processed = 4000;
   await h.tick(750);
   assert.equal(h.working.at(-1), "Server: preparing context…", "100% is not a completed first token");
   h.emit(stream, chunk("answer")); await settle();
