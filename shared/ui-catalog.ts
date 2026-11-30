@@ -718,7 +718,7 @@ export const englishUi: Readonly<Record<string, string>> = {
   "Пропущено": "Skipped",
   "Пропущено: {0}": "Skipped: {0}",
   "Ждёт твоего ответа": "Waiting for your answer",
-  "Чеклист заморожен: шаг {0} ждёт твоего ответа": "Checklist frozen: step {0} waits for your answer",
+  "Ответь в чате, чтобы продолжить шаг {0}.": "Reply in chat to continue step {0}.",
   "{0} из {1} сделано": "{0} of {1} done",
   "Текущий шаг": "Current step",
   "Ожидает": "Pending",

@@ -89,6 +89,22 @@ test("checklist manual resume cannot bypass paused goals or revive completed/rem
   await assert.rejects(controlPlan.call(f.context, "chat", "invalid"), /Неизвестное/);
 });
 
+test("a stale Continue click cannot resume a checklist waiting for an answer", async () => {
+  const f = fixture("complete", false);
+  const waiting = updatedPlan({ plan: [{ step: "Ask for a decision", status: "waiting" }] });
+  f.conversation.plan = waiting;
+  f.context.goalContinuationRequested.clear();
+  await controlPlan.call(f.context, "chat", "resume");
+  assert.equal(f.conversation.plan, waiting);
+  assert.deepEqual(f.launches, []);
+  assert.deepEqual(f.requests, []);
+  assert.equal(f.context.goalContinuationRequested.size, 0);
+  f.conversation.plan = updatedPlan({ mark: 1, status: "pending" }, waiting);
+  await controlPlan.call(f.context, "chat", "resume");
+  assert.equal(f.conversation.plan.steps[0].status, "in_progress");
+  assert.deepEqual(f.launches, ["chat"]);
+});
+
 test("manual checklist resume does not queue work while approval or the user's message is missing", async () => {
   const f = fixture("complete", false);
   f.conversation.plan = updatedPlan({ plan: [{ step: "Work", status: "pending" }] });

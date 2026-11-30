@@ -3741,7 +3741,7 @@ button.secondary.large {
 .plan-step.skipped .plan-step-text { text-decoration: line-through; text-decoration-color: #c6cec8; }
 .plan-step.waiting { padding: 7px 8px; margin: 0 -8px; border-radius: 8px; background: #fdf5e6; }
 .plan-step.waiting .plan-step-icon, .plan-step.waiting .plan-step-status { color: #9a6b12; }
-.plan-frozen { color: #9a6b12; }
+.plan-frozen { margin: 0; padding: 8px 14px; color: #9a6b12; font-size: 11px; line-height: 1.5; }
 @keyframes plan-pulse { 50% { background: #e0ede3; } }
 .plan-marker-running { color: #4f7d5b; }
 @keyframes plan-spin { to { transform: rotate(360deg); } }

@@ -17,6 +17,7 @@ export function PlanPanel({ conversationId, plan, working }: { conversationId: s
   const done = plan.steps.filter(step => step.status === "completed").length;
   const skipped = plan.steps.filter(step => step.status === "skipped").length;
   const waitingIndex = plan.steps.findIndex(step => step.status === "waiting");
+  const waiting = waitingIndex >= 0;
   const current = plan.steps.find(step => step.status === "in_progress");
   const complete = isPlanComplete(plan.steps);
   const busy = removing || controlling;
@@ -39,7 +40,7 @@ export function PlanPanel({ conversationId, plan, working }: { conversationId: s
       <span className="plan-count">{done} / {plan.steps.length}</span>
       {!expanded && current && <span className="plan-current">{current.step}</span>}
       <ChevronDown size={15} className={expanded ? "plan-chevron expanded" : "plan-chevron"} />
-    </button>{!complete && <button className="plan-control" disabled={busy}
+    </button>{!complete && !waiting && <button className="plan-control" disabled={busy}
       title={plan.execution === "active" ? t("Приостановить автопродолжение; текущий ответ продолжится") : t("Запустить существующий чеклист; если ответ идёт, продолжение начнётся после него")}
       onClick={() => void control(plan.execution === "active" ? "pause" : "resume")}>
       {plan.execution === "active" ? t("Пауза") : t("Продолжить")}
@@ -51,10 +52,10 @@ export function PlanPanel({ conversationId, plan, working }: { conversationId: s
     <div className="plan-progress" role="progressbar" aria-label={t("Выполненные шаги")} aria-valuemin={0} aria-valuemax={plan.steps.length} aria-valuenow={done}>
       <span style={{ width: `${done / plan.steps.length * 100}%` }} />
     </div>
+    {waiting && <p className="plan-frozen" role="status">{t("Ответь в чате, чтобы продолжить шаг {0}.", waitingIndex + 1)}</p>}
     {expanded && <div className="plan-body">
-      {waitingIndex >= 0 && <p className="plan-explanation plan-frozen">{t("Чеклист заморожен: шаг {0} ждёт твоего ответа", waitingIndex + 1)}</p>}
       {complete ? <p className="plan-explanation">{t("{0} из {1} сделано", done, plan.steps.length)}{skipped ? ` · ${t("Пропущено: {0}", skipped)}` : ""}</p>
-        : <p className="plan-explanation">{plan.execution === "active" ? t("Автопродолжение включено") : t("Автопродолжение на паузе")}</p>}
+        : !waiting && <p className="plan-explanation">{plan.execution === "active" ? t("Автопродолжение включено") : t("Автопродолжение на паузе")}</p>}
       <ol>{plan.steps.map((item, index) => <li key={index} className={`plan-step ${item.status}${item.status === "in_progress" && working ? " is-working" : ""}`}>
         <span className="plan-step-icon" aria-label={statusOf(item)}>
           {item.status === "completed" ? <Check size={15} /> : item.status === "skipped" ? <CircleSlash size={15} />

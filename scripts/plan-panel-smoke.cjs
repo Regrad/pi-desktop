@@ -86,12 +86,15 @@ app.whenReady().then(async () => {
     assert.equal(await window.webContents.executeJavaScript("document.querySelector('.plan-step.skipped .plan-step-icon').getAttribute('aria-label')"), "Пропущено");
     assert.equal(await window.webContents.executeJavaScript("document.querySelectorAll('.plan-step.completed .plan-step-status, .plan-step.pending .plan-step-status').length"), 0, "Done and pending rows carry no label");
     assert.equal(await window.webContents.executeJavaScript("document.querySelector('.plan-step-reason').textContent"), "не нужно после смены архитектуры");
-    assert.match(await window.webContents.executeJavaScript("document.querySelector('.plan-frozen').textContent"), /ждёт твоего ответа/);
-    assert.equal(await window.webContents.executeJavaScript("document.querySelector('.plan-explanation:not(.plan-frozen)').textContent"), "Автопродолжение на паузе");
+    assert.equal(await window.webContents.executeJavaScript("document.querySelector('.plan-frozen').textContent"), "Ответь в чате, чтобы продолжить шаг 3.");
+    assert.equal(await window.webContents.executeJavaScript("document.querySelector('.plan-control') === null"), true);
     assert.equal(await window.webContents.executeJavaScript("document.querySelectorAll('.plan-step-status').length"), 2, "Only waiting and running rows carry a label");
+    await window.webContents.executeJavaScript("document.querySelector('.plan-heading').click()");
+    await waitFor("!document.querySelector('.plan-body') && document.querySelector('.plan-frozen')");
+    await window.webContents.executeJavaScript("document.querySelector('.plan-heading').click()");
     conversation.plan = beforeStates;
     window.webContents.send("desktop:conversation-changed", conversation);
-    await waitFor("document.querySelectorAll('.plan-step').length === 3");
+    await waitFor("document.querySelectorAll('.plan-step').length === 3 && document.querySelector('.plan-control') && !document.querySelector('.plan-frozen')");
     window.webContents.send("pi:event", { conversationId: conversation.id, event: { type: "desktop_persistence_error", error: "Smoke: temporary save failure" } });
     await new Promise(resolve => setTimeout(resolve, 100));
     assert.equal(await window.webContents.executeJavaScript("document.querySelector('.plan-step-status').textContent"), "Выполняется");

@@ -991,9 +991,8 @@ export class PiManager {
     if (!current?.steps.length) throw new Error("Чеклист не задан.");
     if (action === "resume") {
       if (isPlanComplete(current.steps)) throw new Error("Чеклист уже закрыт: все шаги сделаны или пропущены.");
-      if (current.steps.some(step => step.status === "waiting")) {
-        throw new Error("Чеклист заморожен: шаг ждёт ответа пользователя. Получи ответ и обнови его статус.");
-      }
+      // A waiting step may arrive just after the user clicked the old button.
+      if (current.steps.some(step => step.status === "waiting")) return;
       const goal = conversation.goal;
       if (!approvedPlanning(conversation.planning) && goal && !["active", "complete"].includes(goal.status))
         throw new Error("Сначала возобновите цель или уберите её. Чеклист не может обходить остановленную цель.");
