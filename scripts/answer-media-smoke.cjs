@@ -23,10 +23,11 @@ app.whenReady().then(async () => {
     const live = { role: "assistant", content: [{ type: "text", text: "Streaming final answer" }], timestamp: 4 };
     const state = { isStreaming: true, isCompacting: false, thinkingLevel: "medium", steeringMessages: [], followUpMessages: [] };
     ipcMain.handle("desktop:bootstrap", () => ({ interfaceLanguage: "ru", projects: [], conversations: [conversation], archivedConversations: [], activeConversationId: conversation.id, dataDir: temporary, sessionsDir: temporary }));
-    ipcMain.handle("desktop:open-conversation", () => ({ conversation, messages, state, liveMessage: live, models: [], thinkingLevels: ["medium"], commands: [], entries: [], compactions: [], queuedPrompts: [], extensionState: { extensionPaths: [], activeTools: [], tools: [], commandDiagnostics: [], shortcutDiagnostics: [], errors: [] }, extensionUi: { statuses: {}, widgets: [], headerLines: [], footerLines: [], workingVisible: true, pendingDialogs: [] } }));
+    ipcMain.handle("desktop:open-conversation", () => ({ conversation, messages, state, liveMessage: state.isStreaming ? live : undefined, models: [], thinkingLevels: ["medium"], commands: [], entries: [], compactions: [], queuedPrompts: [], extensionState: { extensionPaths: [], activeTools: [], tools: [], commandDiagnostics: [], shortcutDiagnostics: [], errors: [] }, extensionUi: { statuses: {}, widgets: [], headerLines: [], footerLines: [], workingVisible: true, pendingDialogs: [] } }));
     ipcMain.handle("pi:set-editor-text", () => undefined);
     ipcMain.handle("desktop:get-model-servers", () => []);
     ipcMain.handle("desktop:get-notebook-limit", () => 12000);
+    ipcMain.handle("desktop:project-location-issues", () => []);
     ipcMain.handle("desktop:browser", () => ({ tabs: [], visible: false }));
 
     window = new BrowserWindow({ show: false, width: 1280, height: 900,
@@ -128,12 +129,42 @@ app.whenReady().then(async () => {
     await waitFor("!document.querySelector('.attachment-preview')");
     assert.equal(await window.webContents.executeJavaScript("document.querySelectorAll('.tool-card-body img').length"), 0);
     assert.equal(await window.webContents.executeJavaScript("document.querySelectorAll('.assistant-published-media img').length"), 1);
-    send({ type: "message_start", message: { role: "user", content: "Next task", timestamp: 5 } });
+    const nextTask = { role: "user", content: "Next task", timestamp: 5 };
+    send({ type: "message_start", message: nextTask });
     send({ type: "agent_start" });
     await waitFor("document.body.textContent.includes('Next task')");
     assert.equal(await window.webContents.executeJavaScript("document.querySelectorAll('.assistant-published-media img').length"), 1);
+    const inspection = { ...image, data: nativeImage.createFromBitmap(Buffer.alloc(96 * 64 * 4, 192), { width: 96, height: 64 }).toPNG().toString("base64") };
+    const calls = [
+      { type: "toolCall", id: "local-read", name: "read", arguments: { path: "C:/view.png" } },
+      { type: "toolCall", id: "inspection-code", name: "codemode", arguments: {} },
+    ];
+    messages.push({ ...live, stopReason: "stop" }, nextTask);
+    const sendInspection = message => { messages.push(message); send({ type: "message_end", message }); };
+    sendInspection({ role: "assistant", content: calls, stopReason: "toolUse", timestamp: 6 });
+    sendInspection({ role: "toolResult", toolCallId: "local-read", toolName: "read", content: [inspection], timestamp: 7 });
+    await waitFor("document.querySelectorAll('.viewed-image-thumb').length === 1");
+    const nestedMedia = [{ id: "published", name: "media_generate_image", result: { content: [image], details: { files: ["C:/generated.png"] } } }];
+    sendInspection({ role: "toolResult", toolCallId: "inspection-code", toolName: "codemode", content: [inspection, image], details: { desktopNestedMedia: nestedMedia }, timestamp: 8 });
+    await waitFor("document.querySelectorAll('.viewed-images').length === 1 && document.querySelectorAll('.viewed-image-thumb').length === 2");
+    await window.webContents.executeJavaScript("document.querySelector('.viewed-images-toggle').click()");
+    await waitFor("!document.querySelector('.viewed-image-thumb')");
+    sendInspection({ role: "assistant", content: [{ type: "text", text: "Inspection finished" }], stopReason: "stop", timestamp: 9 });
+    send({ type: "agent_settled", state: { ...state, isStreaming: false } });
+    await waitFor("document.body.textContent.includes('Inspection finished') && document.querySelectorAll('.assistant-published-media img').length === 2");
+    assert.equal(await window.webContents.executeJavaScript("document.querySelector('.viewed-images-toggle').getAttribute('aria-expanded')"), "false");
+    await window.webContents.executeJavaScript("document.querySelector('.viewed-images-toggle').click()");
+    await waitFor("document.querySelectorAll('.viewed-image-thumb').length === 2");
+    assert.equal(await window.webContents.executeJavaScript("document.querySelector('.viewed-images-toggle').textContent.trim()"), "Просмотрено 2 изображения");
+    await openPreview(".viewed-image-thumb");
+    await closePreview();
+    state.isStreaming = false;
+    conversation.status = "idle";
+    await window.loadFile(path.join(appRoot, "dist/index.html"));
+    await waitFor("document.querySelectorAll('.viewed-image-thumb').length === 2");
+    assert.equal(await window.webContents.executeJavaScript("document.querySelectorAll('.viewed-images').length"), 1);
     assert.deepEqual(errors, []);
-    console.log("Built UI verified: media placement preserved; image viewer works for tools, answers, sent and draft attachments; zoom, wheel, pan, reset, Escape, focus return, backdrop close and streaming transfer passed");
+    console.log("Built UI verified: image viewer, generated media placement and grouped inspection images, including direct reads and mixed codemode results");
   } catch (error) { console.error(error); exitCode = 1; }
   finally { window?.destroy(); await rm(temporary, { recursive: true, force: true }).catch(() => {}); app.exit(exitCode); }
 });

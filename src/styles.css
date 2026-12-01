@@ -906,6 +906,51 @@ button:not(:disabled) {
   padding: 2px 0 2px 14px;
   border-left: 2px solid #dde5dd;
 }
+.viewed-images {
+  margin: 4px 0 10px;
+}
+.viewed-images-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 7px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #536461;
+  font-size: 12px;
+  text-align: left;
+}
+.viewed-images-toggle:hover {
+  background: #edf3f1;
+}
+.viewed-images-chevron {
+  transition: transform 140ms ease;
+}
+.viewed-images-toggle[aria-expanded="true"] .viewed-images-chevron {
+  transform: rotate(90deg);
+}
+.viewed-images-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 4px 0 0 13px;
+  padding: 3px 0 3px 11px;
+  border-left: 2px solid #e1ebe7;
+}
+.viewed-image-thumb {
+  display: block;
+  width: 84px;
+  height: 76px;
+  object-fit: contain;
+  border: 1px solid #dfe7e4;
+  border-radius: 7px;
+  background: #eef2f1;
+}
+.viewed-image-thumb:hover {
+  border-color: #6b9788;
+}
+
 .tool-card {
   margin: 7px 0 18px;
   overflow: hidden;

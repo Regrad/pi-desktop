@@ -19,7 +19,7 @@ const foldKey = new Function("messageKey", `${extract("transcriptFoldKey")}; ret
 const build = new Function("messageKey", "splitAssistantTimelineItem", "hasAnswerText", "transcriptFoldKey",
   `${webFoldHelpers}\n${extract("buildTranscriptDisplay")}; return buildTranscriptDisplay;`)(messageKey, split, hasAnswer, foldKey);
 const webProcess = new Function("messageKey",
-  `${webFoldHelpers}\n${extract("groupWebProcess")}; return groupWebProcess;`)(messageKey);
+  `${webFoldHelpers}\n${extract("groupToolProcess")}; return groupToolProcess;`)(messageKey);
 const offset = new Function(`${extract("filmScrollOffset")}; return filmScrollOffset;`)();
 const placeLiveTools = new Function(`${extract("placeLiveTools")}; return placeLiveTools;`)();
 const item = (sourceIndex, role, content, timestamp = 100) => ({
@@ -119,6 +119,26 @@ test("adjacent direct and nested web calls share a section until later reasoning
   assert.deepEqual(result[1].calls, [a, b]);
   assert.deepEqual(result[3].calls, [c]);
   assert.equal(result[2].items[0], reasoning);
+});
+
+test("viewed images appear at their results, grouping adjacent results until the next activity", () => {
+  const command = item(0, "assistant", [{ type: "toolCall", name: "read", id: "first" }]);
+  const result = (index, id) => ({ ...item(index, "toolResult", []), message: { role: "toolResult", toolCallId: id } });
+  const first = result(1, "first");
+  const second = result(2, "second");
+  const thinking = item(3, "assistant", [{ type: "thinking", thinking: "Compare the first views" }]);
+  const third = result(4, "third");
+  const images = new Map([["first", ["front"]], ["second", ["side"]], ["third", ["detail"]]]);
+  const items = [command, first, second, second, thinking, third];
+  const [live] = build(items, images);
+  const [complete] = build([...items, item(5, "assistant", "All checked")], images);
+  assert.equal(live.key, complete.key);
+  assert.deepEqual(webProcess(live.process, new Map(), new Map(), images), [
+    { kind: "work", items: [command] },
+    { kind: "images", id: "first", images: ["front", "side"] },
+    { kind: "work", items: [thinking] },
+    { kind: "images", id: "third", images: ["detail"] },
+  ]);
 });
 
 test("tool-use commentary remains visible when the next assistant reply arrives", () => {

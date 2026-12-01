@@ -97,6 +97,8 @@ import { collectComfyMedia, collectAnswerMedia, answerCanPublishMedia } from "./
 import { ComfyMedia } from "./ComfyMedia";
 import { MediaLink, markdownMediaUrl } from "./MediaLink";
 import { PreviewImage } from "./ImagePreview";
+import { ViewedImages } from "./ViewedImages";
+import { viewedImages } from "./viewed-images";
 import { MaskEditor } from "./MaskEditor";
 import { quotedHistoryPrompt } from "./history-quotes";
 import { mergeAttachments } from "./drop-attachments";
@@ -228,7 +230,8 @@ type TranscriptDisplayItem =
 
 type TranscriptProcessSection =
   | { kind: "work"; items: TranscriptTimelineItem[] }
-  | { kind: "search"; calls: ToolActivity[] };
+  | { kind: "search"; calls: ToolActivity[] }
+  | { kind: "images"; id: string; images: ReturnType<typeof viewedImages> };
 
 const THINKING_LABELS: Record<ThinkingLevel, string> = {
   off: "Без рассуждений",
@@ -1027,16 +1030,19 @@ function splitAssistantTimelineItem(item: TranscriptTimelineItem): TranscriptTim
 
 function buildTranscriptDisplay(
   items: TranscriptTimelineItem[],
+  inspected: ReadonlyMap<string, ReturnType<typeof viewedImages>> = new Map(),
 ): TranscriptDisplayItem[] {
   const result: TranscriptDisplayItem[] = [];
   let buffer: TranscriptTimelineItem[] = [];
-  // Working items that contain web research stay together in one fold.
-  const hasWebSearch = () => buffer.some((item) => item.kind === "message" && (
+  // Keep work around search and inspection in one fold even before an answer.
+  const hasVisibleResult = () => buffer.some((item) => item.kind === "message" && (
     toolCallParts(item.message).some((call) => call.name === "web_search") ||
-    item.message.toolName === "web_search"
+    item.message.toolName === "web_search" ||
+    (["toolResult", "tool"].includes(item.message.role) &&
+      inspected.has(toolResultIdentifier(item.message) ?? messageKey(item.message, item.sourceIndex)))
   ));
   const flush = () => {
-    if (buffer.length && hasWebSearch()) result.push({ display: "fold", key: transcriptFoldKey(buffer), process: buffer });
+    if (buffer.length && hasVisibleResult()) result.push({ display: "fold", key: transcriptFoldKey(buffer), process: buffer });
     else for (const item of buffer) result.push({ display: "single", item });
     buffer = [];
   };
@@ -1082,10 +1088,11 @@ function buildTranscriptDisplay(
   return result;
 }
 
-function groupWebProcess(
+function groupToolProcess(
   items: TranscriptTimelineItem[],
   webTools: ReadonlyMap<string, ToolActivity>,
   nestedSearches: ReadonlyMap<string, ToolActivity[]>,
+  inspected: ReadonlyMap<string, ReturnType<typeof viewedImages>> = new Map(),
 ): TranscriptProcessSection[] {
   const sections: TranscriptProcessSection[] = [];
   const placed = new Set<string>();
@@ -1109,8 +1116,17 @@ function groupWebProcess(
     const { message, sourceIndex } = item;
     const key = messageKey(message, sourceIndex);
     if (message.role === "toolResult" || message.role === "tool") {
-      const tool = webTools.get(toolResultIdentifier(message) ?? key);
+      const id = toolResultIdentifier(message) ?? key;
+      const tool = webTools.get(id);
+      const images = inspected.get(id);
       if (tool) addSearch(tool);
+      else if (images) {
+        if (placed.has(id)) continue;
+        placed.add(id);
+        const last = sections.at(-1);
+        if (last?.kind === "images") last.images.push(...images);
+        else sections.push({ kind: "images", id, images: [...images] });
+      }
       else addWork(item);
       continue;
     }
@@ -1411,11 +1427,13 @@ function ToolResultContent({
   expanded,
   name,
   hideMedia = false,
+  hideViewedImages = false,
 }: {
   result: unknown;
   expanded: boolean;
   name?: string;
   hideMedia?: boolean;
+  hideViewedImages?: boolean;
 }) {
   const object =
     result && typeof result === "object" ? (result as JsonObject) : undefined;
@@ -1424,9 +1442,10 @@ function ToolResultContent({
   if (diff) return <ToolDiffPreview diff={diff} expanded={expanded} />;
   const text = toolOutputText(result);
   const generated = collectComfyMedia([{ id: "result", name: name ?? "", result }]);
+  const inspected = new Set<unknown>(hideViewedImages ? viewedImages(name ?? "", result) : []);
   const media = Array.isArray(object?.content)
     ? (object.content.filter(
-        (part: JsonObject) => part?.type !== "text",
+        (part: JsonObject) => part?.type !== "text" && !inspected.has(part),
       ) as JsonObject[])
     : [];
   return (
@@ -1437,7 +1456,7 @@ function ToolResultContent({
   );
 }
 
-function ToolCard({ tool, hideMedia = false }: { tool: ToolActivity; hideMedia?: boolean }) {
+function ToolCard({ tool, hideMedia = false, hideViewedImages = false }: { tool: ToolActivity; hideMedia?: boolean; hideViewedImages?: boolean }) {
   const args = parsedToolArguments(tool.args);
   const [expanded, setExpanded] = useState(false);
   const output = tool.result === undefined ? "" : toolOutputText(tool.result);
@@ -1519,7 +1538,7 @@ function ToolCard({ tool, hideMedia = false }: { tool: ToolActivity; hideMedia?:
             </details>
           )}
           {tool.result !== undefined && (
-            <ToolResultContent result={tool.result} name={tool.name} expanded hideMedia={hideMedia} />
+            <ToolResultContent result={tool.result} name={tool.name} expanded hideMedia={hideMedia} hideViewedImages={hideViewedImages} />
           )}
         </div>
       )}
@@ -5857,7 +5876,13 @@ export default function App() {
     return String(item.entry.id ?? `${item.kind}-${item.sourceIndex}-${index}`);
   };
   const renderTranscriptItem = (item: TranscriptTimelineItem, published?: ReadonlySet<string>, answerMedia?: Record<string, unknown>[], promoted?: ReadonlyMap<string, ToolActivity>): ReactNode => {
-    if (item.kind === "live-tool") return <ToolCard tool={item.tool} />;
+    if (item.kind === "live-tool") {
+      const images = item.tool.running || item.tool.error ? [] : viewedImages(item.tool.name, item.tool.result);
+      return <>
+        <ToolCard tool={item.tool} hideViewedImages={images.length > 0} />
+        {images.length > 0 && <ViewedImages images={images} />}
+      </>;
+    }
     if (item.kind === "compaction") {
       const tokensBefore =
         item.record?.tokensBefore ?? Number(item.entry.tokensBefore);
@@ -5955,7 +5980,7 @@ export default function App() {
           const fallbackId = `${messageKey(message, index)}-${callIndex}`;
           const id = toolCallIdentifier(call, fallbackId);
           return <Fragment key={id}>
-            {!promoted?.has(id) && <ToolCard hideMedia={published?.has(id)} tool={buildToolActivity(call, fallbackId)} />}
+            {!promoted?.has(id) && <ToolCard hideMedia={published?.has(id)} hideViewedImages={inspectionResults.has(id)} tool={buildToolActivity(call, fallbackId)} />}
             {nestedFor(id).filter(child => !promoted?.has(child.id)).map(child => <ToolCard key={child.id} tool={child} />)}
           </Fragment>;
         })}
@@ -5963,9 +5988,18 @@ export default function App() {
     );
   };
 
+  const inspectionResults = useMemo(() => {
+    const results = new Map<string, ReturnType<typeof viewedImages>>();
+    for (const [index, message] of displayMessages.entries()) {
+      if (message.role !== "toolResult" && message.role !== "tool") continue;
+      const images = viewedImages(String(message.toolName ?? message.name ?? ""), message);
+      if (images.length) results.set(toolResultIdentifier(message) ?? messageKey(message, index), images);
+    }
+    return results;
+  }, [displayMessages]);
   const transcriptDisplay = useMemo(
-    () => buildTranscriptDisplay(transcriptItems),
-    [transcriptItems],
+    () => buildTranscriptDisplay(transcriptItems, inspectionResults),
+    [transcriptItems, inspectionResults],
   );
   const markList = useMemo(() => {
     const persisted = historyPage?.marks ?? [];
@@ -6090,13 +6124,12 @@ export default function App() {
       stopReason: answerMessage?.stopReason,
     });
     const published = collectAnswerMedia(imageTools, answerComplete, answerMessage ? messageText(answerMessage) : "");
-    const sections: TranscriptProcessSection[] = webTools.size
-      ? groupWebProcess(display.process, webTools, nestedSearches)
-      : [{ kind: "work", items: display.process }];
+    const sections = groupToolProcess(display.process, webTools, nestedSearches, inspectionResults);
+    const hasVisibleResult = sections.some(section => section.kind !== "work");
     const renderWork = (items: TranscriptTimelineItem[], key: string) => {
       if (!items.length) return null;
       const { calls, errors, thinking } = foldStats(items, webTools);
-      const showFold = !webTools.size || calls > 0 || thinking ||
+      const showFold = !hasVisibleResult || calls > 0 || thinking ||
         items.some(item => item.kind !== "message" || item.message.role === "custom");
       if (!showFold) return null;
       const expanded = expandedProcessFolds.has(key);
@@ -6127,15 +6160,16 @@ export default function App() {
     return (
       <div className="process-fold">
         {sections.map((section, index) => {
+          if (section.kind === "images") return <ViewedImages key={`images:${section.id}`} images={section.images} />;
           if (section.kind === "search") return <WebSearchActivity key={`search:${section.calls[0].id}`} calls={section.calls.map(tool => ({
             ...tool, args: parsedToolArguments(tool.args), output: tool.result === undefined ? "" : toolOutputText(tool.result),
           }))} />;
           const tail = section.items.at(-1);
-          const liveThinking = webTools.size > 0 && index === sections.length - 1 && !answer && hasStreamingThinking &&
+          const liveThinking = hasVisibleResult && index === sections.length - 1 && !answer && hasStreamingThinking &&
             tail?.kind === "message" && tail.message.role === "assistant" &&
             (tail.sourceMessage ?? tail.message) === streamingMessage &&
             !toolCallParts(tail.message).length;
-          const key = webTools.size ? `work:${transcriptItemKey(section.items[0], 0)}` : display.key;
+          const key = hasVisibleResult ? `work:${transcriptItemKey(section.items[0], 0)}` : display.key;
           return <Fragment key={key}>
             {renderWork(liveThinking ? section.items.slice(0, -1) : section.items, key)}
             {liveThinking && tail && renderTranscriptItem(tail)}
