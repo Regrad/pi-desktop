@@ -64,6 +64,14 @@ Chat history uses Pi's JSONL format. Standalone chats get their own workspace; p
 
 Archiving a chat keeps its files. Deleting it moves its own folder to the Windows Recycle Bin. External project folders and linked attachments are left in place.
 
+## Background app testing
+
+Pair Pi Desktop Agent on a separate Windows PC or inside a Windows VM using the **Windows helper connection** in that section. Keep the guest signed in with the helper connected. In the desktop app, open **Settings → Background app testing**, refresh the list and select that computer. The test binary and its dependencies must be available on the test computer.
+
+Ask Pi to test an application using its absolute `.exe` path on the test computer. Pi can start the app, capture its window, send clicks and keyboard input, and stop the process it started. The runner serves one app test at a time.
+
+For a local Hyper-V runner, enter the VM name to let Pi show the running session on request. For FPS, enter the path to the standalone PresentMon console executable on the runner. Results report the app’s presentation rate in that Windows environment. A VM needs suitable graphics support for the app being tested.
+
 ## Extensions
 
 Manage modules and custom extensions in **Settings → Modules**. The app includes MCP support, code analysis, and llama.cpp progress reporting. The embedded engine and web search are updated with Pi Desktop. Supported third-party add-ons can be updated separately.

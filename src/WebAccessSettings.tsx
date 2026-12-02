@@ -2,7 +2,7 @@ import { t } from "./i18n";
 import { useEffect, useState } from "react";
 import type { WebAccessStatus } from "../shared/web-access";
 
-export function WebAccessSettingsPanel() {
+export function WebAccessSettingsPanel({ runnerOnly = false }: { runnerOnly?: boolean }) {
   const [settings, setSettings] = useState<WebAccessStatus>();
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
@@ -12,7 +12,8 @@ export function WebAccessSettingsPanel() {
     void window.piDesktop.getWebAccessSettings().then(setSettings).catch(error => setMessage(String(error)));
   }, []);
   if (window.piDesktop.webClient) return <><h1>{t("Веб-доступ")}</h1><p>{t("Настройки доступа меняются только в приложении на компьютере Pi Desktop.")}</p></>;
-  if (!settings) return <><h1>{t("Веб-доступ")}</h1><p role="status">{message || t("Загрузка…")}</p></>;
+  const title = t(runnerOnly ? "Подключение Windows-помощника" : "Веб-доступ");
+  if (!settings) return <><h2>{title}</h2><p role="status">{message || t("Загрузка…")}</p></>;
   const save = async (renewCertificate = false) => {
     setBusy(true); setMessage("");
     try {
@@ -26,11 +27,12 @@ export function WebAccessSettingsPanel() {
     finally { setBusy(false); }
   };
   return <>
-    <h1>{t("Веб-доступ")}</h1>
+    <h2>{title}</h2>
     <p>{t("Встроенный HTTPS. Сертификат создаётся самим Pi Desktop — отдельные программы и выдача сертификата не нужны.")}</p>
     <div className="settings-card" style={{ padding: 20, display: "grid", gap: 16 }}>
-      <label><input type="checkbox" checked={settings.localEnabled} disabled={busy} onChange={e => setSettings({ ...settings, localEnabled: e.target.checked })} />{t(" Локальный режим — компьютер Pi Desktop и его чаты")}</label>
-      <label><input type="checkbox" checked={settings.remoteEnabled} disabled={busy} onChange={e => setSettings({ ...settings, remoteEnabled: e.target.checked })} />{t(" Удалённый режим — компьютер, где открыт браузер")}</label>
+      {!runnerOnly && <label><input type="checkbox" checked={settings.localEnabled} disabled={busy} onChange={e => setSettings({ ...settings, localEnabled: e.target.checked })} />{t(" Локальный режим — компьютер Pi Desktop и его чаты")}</label>}
+      <label><input type="checkbox" checked={settings.remoteEnabled} disabled={busy} onChange={e => setSettings({ ...settings, remoteEnabled: e.target.checked })} />
+        {t(runnerOnly ? " Разрешить подключение Windows-помощника" : " Удалённый режим — компьютер, где открыт браузер")}</label>
       {!settings.remoteReady && <small>{t("Клиентский помощник отсутствует в этой сборке. Он включается в релиз при упаковке приложения.")}</small>}
       <label>{t("Домен или IP")}<input style={{ display: "block", width: "100%" }} value={settings.address} disabled={busy} onChange={e => setSettings({ ...settings, address: e.target.value })} placeholder={t("pikawow.fun или выделенный IP")} /></label>
       <label>{t("Порт")}<input type="number" min="1024" max="65535" style={{ display: "block" }} value={settings.port} disabled={busy} onChange={e => setSettings({ ...settings, port: Number(e.target.value) })} /></label>

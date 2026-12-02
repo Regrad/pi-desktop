@@ -437,6 +437,8 @@ export interface PiDesktopApi {
   readonly webMode?: "local" | "remote";
   getGeneratedMediaUrl?(kind: string, filename: string): string;
   showGeneratedOnClient?(kind: string, filename: string): Promise<unknown>;
+  getAppTestStatus(): Promise<import("./app-testing.js").AppTestStatus>;
+  saveAppTestSettings(settings: import("./app-testing.js").AppTestSettings): Promise<import("./app-testing.js").AppTestStatus>;
   getWebAccessSettings(): Promise<import("./web-access.js").WebAccessStatus>;
   getWebSearchSettings(): Promise<import("./web-search.js").WebSearchSettings>;
   saveWebSearchSettings(settings: import("./web-search.js").SaveWebSearchSettings): Promise<import("./web-search.js").WebSearchSettings>;

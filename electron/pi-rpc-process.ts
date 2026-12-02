@@ -30,6 +30,7 @@ export interface PiRpcProcessOptions {
   skillsExtensionPath?: string;
   skillsProject?: boolean;
   browserExtensionPath?: string;
+  appTestingExtensionPath?: string;
   imageBudgetExtensionPath?: string;
   goalStatePath?: string;
   appRoot?: string;
@@ -61,6 +62,7 @@ export class PiRpcProcess {
       ...(this.options.appRoot ? ['builtin:codemode', path.join(this.options.appRoot, 'resources', 'tool-routing', 'index.js')] : []),
       this.options.goalExtensionPath, this.options.planExtensionPath,
       this.options.notebookExtensionPath, this.options.browserExtensionPath,
+      this.options.appTestingExtensionPath,
       // Trim accumulated request image bytes last, over the finished message list.
       this.options.imageBudgetExtensionPath,
       ...(this.options.isolatedExtensions ?? []),

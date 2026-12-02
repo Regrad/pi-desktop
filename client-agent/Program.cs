@@ -97,6 +97,7 @@ internal static class Program
                 AgentDiagnostics.Write("connection.shutdown", $"activeJobs={Jobs.Count} canceled={stop.IsCancellationRequested}");
                 stop.Cancel(); foreach (var job in Jobs.Values) job.Cancel();
                 try { await Task.WhenAll(running.Values).WaitAsync(TimeSpan.FromSeconds(10)); } catch { }
+                try { await AppTesting.Close(); } catch { }
             }
         }
         catch (OperationCanceledException) { AgentDiagnostics.Write("process.canceled"); }
@@ -229,6 +230,7 @@ internal static class Program
             case "execElevated": return await Elevate(args, token);
             case "elevate": return await Elevate(new JsonObject { ["command"] = "whoami /groups", ["cwd"] = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) }, token);
             case "computer": return NativeWindows.Computer(args);
+            case "appTest": return await AppTesting.Execute(args, token);
             case "saveAttachment":
                 var attachment = Convert.FromBase64String(Text(args, "data"));
                 if (attachment.Length == 0 || attachment.Length > 8 * 1024 * 1024) throw new Exception("Вложение должно быть до 8 МБ");

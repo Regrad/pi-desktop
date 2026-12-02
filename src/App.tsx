@@ -90,6 +90,7 @@ import { NotebookSettings } from "./NotebookSettings";
 import { BrowserPanel } from "./BrowserPanel";
 import { ComfySettingsPanel } from "./ComfySettings";
 import { WebAccessSettingsPanel } from "./WebAccessSettings";
+import { AppTestingSettings } from "./AppTestingSettings";
 import { WebSearchSettingsPanel } from "./WebSearchSettings";
 import { indexWebCitations, WebCitations, WebSearchActivity } from "./WebSearchSources";
 import { remarkWebCitations } from "./web-citations";
@@ -157,6 +158,7 @@ interface Notice {
 type SettingsSection =
   | "general"
   | "web-access"
+  | "app-testing"
   | "web-search"
   | "comfyui"
   | "models"
@@ -2581,6 +2583,7 @@ function SettingsPage({
   }> = [
     { id: "general", label: t("Общее"), icon: Settings },
     // Web access is paused: keep its implementation, but hide the settings entry.
+    ...(!window.piDesktop.webClient ? [{ id: "app-testing" as const, label: t("Фоновые тесты приложений"), icon: Boxes }] : []),
     { id: "models", label: t("Модели"), icon: Cpu },
     { id: "web-search", label: t("Веб-поиск"), icon: Search },
     { id: "comfyui", label: "ComfyUI", icon: Boxes },
@@ -2966,6 +2969,7 @@ function SettingsPage({
         <div className="settings-inner">
           {section === "comfyui" && <ComfySettingsPanel />}
           {section === "web-access" && <WebAccessSettingsPanel />}
+          {section === "app-testing" && <><AppTestingSettings /><WebAccessSettingsPanel runnerOnly /></>}
           {section === "web-search" && <WebSearchSettingsPanel />}
           {section === "general" && (
             <>

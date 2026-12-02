@@ -19,6 +19,8 @@ import { StartupTasks } from "./startup-tasks.js";
 import { installImageContextMenu } from "./image-context-menu.js";
 import { installEditorContextMenu } from "./editor-context-menu.js";
 import { translateUi, type InterfaceLanguage } from "../shared/interface-language.js";
+import { AppTesting } from "./app-testing.js";
+import type { AppTestSettings } from "../shared/app-testing.js";
 import type { WebAccessSettings } from "../shared/web-access.js";
 import type { SaveWebSearchSettings } from "../shared/web-search.js";
 import { createWebSearchSettings } from "./web-search-settings.js";
@@ -36,6 +38,7 @@ let shuttingDown = false;
 let updateManager: UpdateManager;
 let logPath = "";
 let controlApi: Awaited<ReturnType<typeof import("../resources/control-api/server.mjs").startControlApi>> | undefined;
+let appTesting: AppTesting;
 let webAccess: import("../resources/web-access/server.mjs").WebAccessService | undefined;
 let remoteRuntime: RemoteRuntime | undefined;
 const startupTasks = new StartupTasks();
@@ -147,6 +150,8 @@ function registerIpc(): void {
     return browserManager.ui(command);
   });
   ipcMain.handle("desktop:get-web-access-settings", async () => (await ensureWebAccess()).status());
+  ipcMain.handle("desktop:app-test-status", () => appTesting.status());
+  ipcMain.handle("desktop:save-app-test-settings", (_event, input: AppTestSettings) => appTesting.configure(input));
   ipcMain.handle("desktop:save-web-access-settings", async (_event, settings: WebAccessSettings) => (await ensureWebAccess()).configure(settings));
   const webSearch = createWebSearchSettings(projectRoot, store.agentDir);
   ipcMain.handle("desktop:get-web-search-settings", (event) => {
@@ -500,13 +505,15 @@ async function initializeDesktop(): Promise<void> {
   await store.initialize({ refreshSessions: false });
   protocol.handle("pi-generated", (request) => generatedMediaResponse(store.dataDir, request));
   browserManager = new BrowserManager(store.dataDir, () => mainWindow, state => mainWindow?.webContents.send("desktop:browser-changed", state));
+  appTesting = new AppTesting(store.dataDir, ensureWebAccess);
   piManager = new PiManager(store, () => mainWindow, (conversation) => {
     // inspectConversation captures the snapshot before Pi launches queued work.
     void piManager.inspectConversation(conversation.id).then((snapshot) => controlApi?.settled(conversation.id, snapshot)).catch((error) => writeDiagnostic("control-api-result", error));
     if (!mainWindow?.isFocused() && Notification.isSupported()) {
       new Notification({ title: "Pi Desktop", body: t("Задача завершена: {0}", conversation.title) }).show();
     }
-  }, (channel, payload) => webAccess?.publish(channel, payload), undefined, (id, params) => browserManager.request(id, params), id => browserManager.cancel(id));
+  }, (channel, payload) => webAccess?.publish(channel, payload), undefined, (id, params) => browserManager.request(id, params), (id) => { browserManager.cancel(id); appTesting.cancel(id); },
+    (id, params) => appTesting.request(id, params));
   updateManager = new UpdateManager(store, projectRoot, process.execPath);
   registerIpc();
   await createWindow();

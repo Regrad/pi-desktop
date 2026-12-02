@@ -42,6 +42,7 @@ function toolNamespace(tool, source) {
   const groups = [
     ["skills", "Skills", "Discover, validate and manage reusable task skills."],
     ["browser", "Browser", "Browser tabs, navigation, screenshots and page interaction."],
+    ["app-testing", "DesktopTesting", "Background testing of Windows apps and games on a separate runner."],
     ["comfy", "ComfyUI", "Local image, music, voice and 3D generation and editing."],
     ["pi-lens", "CodeAnalysis", "LSP, diagnostics, code navigation, linting and refactoring."],
     ["mcp", "MCP", "MCP server discovery, configuration and tools, including computer control."],
@@ -76,7 +77,7 @@ export function declaredTools(names, inventory) {
   return names.filter(name => !retiredLoaders.has(name) && !["deferred", "codemode", "hidden"].includes(exposures.get(name)));
 }
 
-const policy = "Optional browser, ComfyUI, MCP, code-analysis and add-on tools are available through codemode. Find them with searchTools using English keywords, inspect describeTool/describeNamespace, then call tools.<name>(args). Discover only what this task needs. Core file, shell, web search, goal, plan and notebook tools remain direct. Do not activate optional tool schemas: that can invalidate a local server's prompt cache. Nested calls retain validation, permission checks and cancellation. Read each tool's declared return type: structured results are already objects, not JSON strings. Browser/ComfyUI return fields directly; untyped add-ons use data/text; MCP retains its content envelope. Show image blocks with image(block), never print base64. Music and 3D output remains available in the desktop interface.";
+const policy = "Optional browser, ComfyUI, MCP, code-analysis and add-on tools are available through codemode. Find them with searchTools using English keywords, inspect describeTool/describeNamespace, then call tools.<name>(args). Discover only what this task needs. For GUI tests of Windows apps or games, discover desktop_app before using foreground desktop tools. Keep the user's desktop free unless they explicitly request visible local use. Core file, shell, web search, goal, plan and notebook tools remain direct. Do not activate optional tool schemas: that can invalidate a local server's prompt cache. Nested calls retain validation, permission checks and cancellation. Read each tool's declared return type: structured results are already objects, not JSON strings. Browser/ComfyUI return fields directly; untyped add-ons use data/text; MCP retains its content envelope. Show image blocks with image(block), never print base64. Music and 3D output remains available in the desktop interface.";
 
 export default function desktopToolRouting(pi) {
   const pendingMedia = new Map();

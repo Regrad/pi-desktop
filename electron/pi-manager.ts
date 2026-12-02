@@ -178,6 +178,7 @@ export class PiManager {
     private readonly remoteRuntime?: (conversation: ConversationRecord) => Promise<{ extensions: string[]; environment: Record<string, string> }>,
     private readonly browserRequest?: (conversationId: string, params: JsonObject) => Promise<unknown>,
     private readonly cancelBrowserRequests?: (conversationId: string) => void,
+    private readonly appTestingRequest?: (conversationId: string, params: JsonObject) => Promise<unknown>,
   ) {}
 
   private publish(channel: string, payload: unknown): void {
@@ -1163,6 +1164,11 @@ export class PiManager {
         : await this.saveNotebook(conversationId, params!.content, params!.expectedRevision, params!);
       return { notebook, usage: notebookUsage(notebook ?? undefined, this.store.getNotebookCharacterLimit()) };
     }
+    if (request.action === "desktop_app") {
+      if (!this.appTestingRequest || !request.params || typeof request.params !== "object") throw new Error("Тестовый компьютер недоступен.");
+      if (this.runtimes.get(conversationId)?.runAborted) throw new Error("Тест отменён пользователем.");
+      return this.appTestingRequest(conversationId, request.params as JsonObject);
+    }
     if (request.action === "browser") {
       this.store.getConversation(conversationId);
       if (!this.browserRequest) throw new Error("Встроенный браузер недоступен.");
@@ -1836,6 +1842,7 @@ export class PiManager {
       skillsExtensionPath: !remote ? fileURLToPath(new URL("./skills-extension.js", import.meta.url)) : undefined,
       skillsProject: Boolean(project),
       browserExtensionPath: !remote && this.browserRequest ? fileURLToPath(new URL("./browser-extension.js", import.meta.url)) : undefined,
+      appTestingExtensionPath: !remote && this.appTestingRequest ? fileURLToPath(new URL("./app-testing-extension.js", import.meta.url)) : undefined,
       imageBudgetExtensionPath: fileURLToPath(new URL("./image-budget-extension.js", import.meta.url)),
       onGoalRequest: request => {
         if (this.runtimes.get(conversation.id) !== record) throw new Error("Процесс чата уже остановлен.");

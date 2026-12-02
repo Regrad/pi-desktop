@@ -71,6 +71,7 @@ export function planningToolAllowed(name: string, input: Record<string, unknown>
   if (name === "update_implementation_plan") return true;
   if (["update_notebook", "update_checklist"].includes(name)) return Object.keys(input).length === 0;
   if (name === "browser") return browserReads.has(String(input.action));
+  if (name === "desktop_app") return ["status", "state", "screenshot"].includes(String(input.action));
   if (name === "manage_skills") return ["list", "read", "validate"].includes(String(input.action));
   if (name === "lsp_navigation") return navigationReads.has(String(input.operation)) && !input.apply;
   return false;
