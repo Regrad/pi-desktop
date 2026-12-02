@@ -29,6 +29,7 @@ app.whenReady().then(async () => {
     ipcMain.handle("desktop:get-notebook-limit", () => 12000);
     ipcMain.handle("desktop:project-location-issues", () => []);
     ipcMain.handle("desktop:browser", () => ({ tabs: [], visible: false }));
+    ipcMain.handle("desktop:background-app-runs", () => []);
 
     window = new BrowserWindow({ show: false, width: 1280, height: 900,
       titleBarStyle: "hidden", titleBarOverlay: { color: "#f6f6f4", symbolColor: "#656560", height: 36 },

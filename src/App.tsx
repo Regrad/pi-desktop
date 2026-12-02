@@ -91,6 +91,7 @@ import { BrowserPanel } from "./BrowserPanel";
 import { ComfySettingsPanel } from "./ComfySettings";
 import { WebAccessSettingsPanel } from "./WebAccessSettings";
 import { AppTestingSettings } from "./AppTestingSettings";
+import { BackgroundApps } from "./BackgroundApps";
 import { WebSearchSettingsPanel } from "./WebSearchSettings";
 import { indexWebCitations, WebCitations, WebSearchActivity } from "./WebSearchSources";
 import { remarkWebCitations } from "./web-citations";
@@ -6194,6 +6195,7 @@ export default function App() {
               <PanelLeft size={15} />
             </button>
           )}
+          {!window.piDesktop.webClient && <BackgroundApps conversations={conversations} />}
         </div>
       </div>
 

@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
@@ -6,6 +7,8 @@ using System.Text.Json.Nodes;
 internal sealed class AppTesting : IDisposable
 {
     private DesktopTestProcess? app;
+    private readonly Lock appLock = new();
+    private bool launched;
     private (string Id, DesktopTestWindow Window)? frame;
     private nint inputTarget;
 
@@ -16,6 +19,8 @@ internal sealed class AppTesting : IDisposable
         using var input = new StreamReader(Console.OpenStandardInput(), Encoding.UTF8);
         using var stdout = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true };
         var output = TextWriter.Synchronized(stdout);
+        using var monitorCancellation = new CancellationTokenSource();
+        var monitor = session.PublishProcesses(output, monitorCancellation.Token);
         CancellationTokenSource? cancellation = null;
         Task? pending = null;
         string? activeId = null;
@@ -50,10 +55,46 @@ internal sealed class AppTesting : IDisposable
         }
         finally
         {
+            monitorCancellation.Cancel();
             cancellation?.Cancel();
-            try { if (pending is not null) await pending; }
+            try
+            {
+                if (pending is not null) await pending;
+                await monitor;
+            }
             finally { cancellation?.Dispose(); }
         }
+    }
+
+    private async Task PublishProcesses(TextWriter output, CancellationToken token)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
+        string? previous = null;
+        try
+        {
+            while (await timer.WaitForNextTickAsync(token))
+            {
+                lock (appLock)
+                {
+                    if (!launched) continue;
+                    var processes = new JsonArray();
+                    bool running;
+                    try
+                    {
+                        running = app?.Running == true;
+                        if (running && app is { Visible: false } current)
+                            foreach (var (pid, name) in current.ListProcesses())
+                                processes.Add((JsonNode)new JsonObject { ["pid"] = pid, ["name"] = name });
+                    }
+                    catch (Win32Exception) { continue; }
+                    var message = new JsonObject { ["type"] = "processes", ["running"] = running, ["processes"] = processes }.ToJsonString();
+                    if (message == previous) continue;
+                    output.WriteLine(message);
+                    previous = message;
+                }
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
     }
 
     private async Task<JsonObject> Execute(JsonObject args, CancellationToken token)
@@ -74,9 +115,14 @@ internal sealed class AppTesting : IDisposable
                 throw new ArgumentException("Слишком длинная командная строка.");
             var mode = Text("mode");
             if (mode is not ("" or "background" or "visible")) throw new ArgumentException("Неизвестный режим запуска.");
-            app = new DesktopTestProcess(executable, cwd, arguments, mode == "visible");
+            var process = new DesktopTestProcess(executable, cwd, arguments, mode == "visible");
+            lock (appLock)
+            {
+                app = process;
+                launched = true;
+            }
             if (token.IsCancellationRequested) { Dispose(); token.ThrowIfCancellationRequested(); }
-            return new JsonObject { ["running"] = app.Running, ["pid"] = app.Pid, ["mode"] = Mode(app) };
+            return new JsonObject { ["running"] = process.Running, ["pid"] = process.Pid, ["mode"] = Mode(process) };
         }
 
         var current = app ?? throw new InvalidOperationException("Сначала запустите приложение в этом чате.");
@@ -155,8 +201,11 @@ internal sealed class AppTesting : IDisposable
 
     public void Dispose()
     {
-        app?.Dispose();
-        app = null;
+        lock (appLock)
+        {
+            app?.Dispose();
+            app = null;
+        }
         frame = null;
         inputTarget = 0;
     }

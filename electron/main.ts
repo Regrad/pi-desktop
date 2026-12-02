@@ -152,6 +152,8 @@ function registerIpc(): void {
   ipcMain.handle("desktop:get-web-access-settings", async () => (await ensureWebAccess()).status());
   ipcMain.handle("desktop:app-test-status", () => appTesting.status());
   ipcMain.handle("desktop:save-app-test-settings", (_event, input: AppTestSettings) => appTesting.configure(input));
+  ipcMain.handle("desktop:background-app-runs", () => appTesting.backgroundRuns());
+  ipcMain.handle("desktop:stop-background-app", (_event, id: string) => appTesting.stopBackgroundRun(id));
   ipcMain.handle("desktop:save-web-access-settings", async (_event, settings: WebAccessSettings) => (await ensureWebAccess()).configure(settings));
   const webSearch = createWebSearchSettings(projectRoot, store.agentDir);
   ipcMain.handle("desktop:get-web-search-settings", (event) => {
@@ -505,7 +507,9 @@ async function initializeDesktop(): Promise<void> {
   await store.initialize({ refreshSessions: false });
   protocol.handle("pi-generated", (request) => generatedMediaResponse(store.dataDir, request));
   browserManager = new BrowserManager(store.dataDir, () => mainWindow, state => mainWindow?.webContents.send("desktop:browser-changed", state));
-  appTesting = new AppTesting(store.dataDir, projectRoot);
+  appTesting = new AppTesting(store.dataDir, projectRoot, runs => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("desktop:background-app-runs-changed", runs);
+  });
   piManager = new PiManager(store, () => mainWindow, (conversation) => {
     // inspectConversation captures the snapshot before Pi launches queued work.
     void piManager.inspectConversation(conversation.id).then((snapshot) => controlApi?.settled(conversation.id, snapshot)).catch((error) => writeDiagnostic("control-api-result", error));
