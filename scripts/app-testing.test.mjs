@@ -66,6 +66,17 @@ test("the packaged Windows helper scopes windows and frames to the chat", {
   const frame = await app.request("chat", { action: "screenshot", windowId: window.id });
   assert.equal(frame.mimeType, "image/png");
   assert.ok(frame.frameId);
+  const preview = await app.previewBackgroundRun(run.id);
+  assert.equal(preview.status, "frame");
+  assert.ok(Buffer.from(preview.data, "base64").length > 200);
+  await app.request("chat", { action: "click", frameId: frame.frameId, x: 45, y: 40 });
+  let changed = false;
+  for (let attempt = 0; attempt < 20 && !changed; attempt++) {
+    const next = await app.previewBackgroundRun(run.id);
+    changed = next.status === "frame" && next.data !== preview.data;
+    if (!changed) await delay(50);
+  }
+  assert.ok(changed, "the preview updates and leaves the original tool frame valid for input");
   await assert.rejects(app.request("chat", { action: "click", frameId: "old", x: 1, y: 1 }), /frameId/);
   const shell = path.join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
   const startCommand = (chat, mode, count) => app.request(chat, {
@@ -84,6 +95,7 @@ test("the packaged Windows helper scopes windows and frames to the chat", {
   assert.ok(child, "the native inventory includes an actual child process");
   assert.deepEqual(app.backgroundRuns().map(item => item.conversationId), ["chat", "other hidden chat"]);
   await app.stopBackgroundRun(run.id);
+  assert.deepEqual(await app.previewBackgroundRun(run.id), { status: "ended" });
   assert.deepEqual(await app.request("chat", { action: "state" }), { running: false, windows: [] });
   assert.deepEqual(app.backgroundRuns().map(item => item.conversationId), ["other hidden chat"]);
   assert.equal((await app.request("visible chat", { action: "state" })).running, true);

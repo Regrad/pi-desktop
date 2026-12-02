@@ -14,6 +14,7 @@ const api: PiDesktopApi = {
   getAppTestStatus: () => ipcRenderer.invoke("desktop:app-test-status"),
   saveAppTestSettings: (settings: import("../shared/app-testing.js").AppTestSettings) => ipcRenderer.invoke("desktop:save-app-test-settings", settings),
   getBackgroundAppRuns: () => ipcRenderer.invoke("desktop:background-app-runs"),
+  showBackgroundApp: id => ipcRenderer.invoke("desktop:show-background-app", id),
   stopBackgroundApp: id => ipcRenderer.invoke("desktop:stop-background-app", id),
   onBackgroundAppRunsChanged: listener => subscribe("desktop:background-app-runs-changed", listener),
   getWebAccessSettings: () => ipcRenderer.invoke("desktop:get-web-access-settings"),

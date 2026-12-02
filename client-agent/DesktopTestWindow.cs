@@ -33,7 +33,7 @@ internal sealed record DesktopTestWindow(nint Handle, int Pid, int Width, int He
         return new JsonObject { ["id"] = Id, ["pid"] = Pid, ["title"] = title.ToString(), ["width"] = Width, ["height"] = Height };
     }
 
-    internal unsafe JsonObject Screenshot()
+    internal unsafe JsonObject Screenshot(int maxSide = int.MaxValue)
     {
         if ((long)Width * Height > 16_000_000) throw new InvalidOperationException("Слишком большое окно для снимка.");
         var dc = CreateCompatibleDC(0);
@@ -59,9 +59,20 @@ internal sealed record DesktopTestWindow(nint Handle, int Pid, int Width, int He
                 if (rgb != marker && rgb != 0) { drew = true; break; }
             }
             if (!drew) throw new InvalidOperationException("Окно не отдало кадр на скрытом столе. Для этой графики нужен снимок из самого приложения или видимый запуск.");
-            var bytes = GC.AllocateUninitializedArray<byte>(surface.Length * 4);
-            Marshal.Copy(pixels, bytes, 0, bytes.Length);
-            return NativeWindows.EncodeScreenshot(bytes, Width, Height);
+            var scale = Math.Min(1d, (double)maxSide / Math.Max(Width, Height));
+            int width = Math.Max(1, (int)(Width * scale)), height = Math.Max(1, (int)(Height * scale));
+            var bytes = GC.AllocateUninitializedArray<byte>(width * height * 4);
+            if (scale == 1) Marshal.Copy(pixels, bytes, 0, bytes.Length);
+            else
+            {
+                var reduced = MemoryMarshal.Cast<byte, uint>(bytes.AsSpan());
+                for (var y = 0; y < height; y++)
+                {
+                    var sourceRow = (y * Height / height) * Width;
+                    for (var x = 0; x < width; x++) reduced[y * width + x] = surface[sourceRow + x * Width / width];
+                }
+            }
+            return NativeWindows.EncodeScreenshot(bytes, width, height);
         }
         finally
         {

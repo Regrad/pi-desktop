@@ -1,4 +1,4 @@
-import { AppWindow, ChevronDown, Square, X } from "lucide-react";
+import { AppWindow, ChevronDown, Eye, Square, X } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import type { BackgroundAppRun } from "../shared/app-testing";
 import type { ConversationRecord } from "../shared/types";
@@ -8,7 +8,7 @@ export function BackgroundApps({ conversations }: { conversations: ConversationR
   const [runs, setRuns] = useState<BackgroundAppRun[]>([]);
   const [open, setOpen] = useState(false);
   const [stopping, setStopping] = useState<ReadonlySet<string>>(() => new Set());
-  const [failed, setFailed] = useState(false);
+  const [error, setError] = useState<"preview" | "stop">();
   const id = useId();
 
   useEffect(() => {
@@ -25,10 +25,10 @@ export function BackgroundApps({ conversations }: { conversations: ConversationR
   }, []);
 
   async function stop(run: BackgroundAppRun) {
-    setFailed(false);
+    setError(undefined);
     setStopping(current => new Set(current).add(run.id));
     try { await window.piDesktop.stopBackgroundApp(run.id); }
-    catch { setFailed(true); }
+    catch { setError("stop"); }
     finally {
       setStopping(current => {
         const next = new Set(current);
@@ -36,6 +36,12 @@ export function BackgroundApps({ conversations }: { conversations: ConversationR
         return next;
       });
     }
+  }
+
+  async function show(run: BackgroundAppRun) {
+    setError(undefined);
+    try { await window.piDesktop.showBackgroundApp(run.id); }
+    catch { setError("preview"); }
   }
 
   if (!runs.length && !open) return null;
@@ -51,7 +57,7 @@ export function BackgroundApps({ conversations }: { conversations: ConversationR
       onToggle={event => {
         const next = event.currentTarget.matches(":popover-open");
         setOpen(next);
-        if (!next) setFailed(false);
+        if (!next) setError(undefined);
       }}>
       <header>
         <h2 id={`${id}-heading`}>{t("Фоновые приложения")}</h2>
@@ -59,7 +65,9 @@ export function BackgroundApps({ conversations }: { conversations: ConversationR
           <X size={15} aria-hidden="true" />
         </button>
       </header>
-      {failed && <p className="background-app-error" role="alert">{t("Не удалось остановить приложение.")}</p>}
+      {error && <p className="background-app-error" role="alert">
+        {error === "preview" ? t("Не удалось открыть просмотр.") : t("Не удалось остановить приложение.")}
+      </p>}
       {runs.length ? <ul className="background-app-runs">
         {runs.map(run => {
           const executable = run.executable.split(/[\\/]/).at(-1) || run.executable;
@@ -72,11 +80,17 @@ export function BackgroundApps({ conversations }: { conversations: ConversationR
                 <strong title={run.executable}>{executable}</strong>
                 {chat && <span title={chat.title}>{chat.title}</span>}
               </div>
-              <button className="background-app-stop" type="button" disabled={busy}
-                aria-label={t("Остановить {0}", executable)} onClick={() => void stop(run)}>
-                <Square size={11} aria-hidden="true" />
-                {busy ? t("Остановка…") : t("Остановить")}
-              </button>
+              <div className="background-app-actions">
+                <button className="background-app-show" type="button" disabled={busy}
+                  aria-label={t("Показать окно")} title={t("Показать окно")} onClick={() => void show(run)}>
+                  <Eye size={14} aria-hidden="true" />
+                </button>
+                <button className="background-app-stop" type="button" disabled={busy}
+                  aria-label={t("Остановить {0}", executable)} onClick={() => void stop(run)}>
+                  <Square size={11} aria-hidden="true" />
+                  {busy ? t("Остановка…") : t("Остановить")}
+                </button>
+              </div>
             </div>
             <details className="background-app-processes">
               <summary>{t("Процессы · {0}", run.processes.length)}</summary>

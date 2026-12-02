@@ -151,7 +151,8 @@ button:not(:disabled) {
   white-space: nowrap;
 }
 .background-app-label span { color: #666663; font-size: 11px; }
-.background-app-stop {
+.background-app-actions { display: flex; gap: 5px; }
+.background-app-show, .background-app-stop {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -162,8 +163,9 @@ button:not(:disabled) {
   font-size: 11px;
   font-weight: 550;
 }
+.background-app-show:hover:not(:disabled) { background: #e9eee9; border-color: #e0e7e0; }
 .background-app-stop:hover:not(:disabled) { color: #943d36; background: #faf0ef; border-color: #efd7d4; }
-.background-app-stop:disabled { opacity: .65; }
+.background-app-show:disabled, .background-app-stop:disabled { opacity: .65; }
 .background-app-processes { margin: 4px 0 0 38px; color: #616661; font-size: 11px; }
 .background-app-processes summary { cursor: pointer; border-radius: 4px; padding: 2px 0; }
 .background-app-processes ul {

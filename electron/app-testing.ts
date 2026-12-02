@@ -5,7 +5,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { atomicStateWrite } from "./atomic-state.js";
-import type { AppTestSettings, AppTestStatus, BackgroundAppProcess, BackgroundAppRun } from "../shared/app-testing.js";
+import type { AppTestSettings, AppTestStatus, BackgroundAppPreview, BackgroundAppProcess, BackgroundAppRun } from "../shared/app-testing.js";
 
 type Params = Record<string, unknown>;
 type Pending = { id: string; resolve(value: unknown): void; reject(error: Error): void; timer: NodeJS.Timeout };
@@ -20,6 +20,7 @@ class DesktopTestWorker {
   private readonly child: ChildProcessWithoutNullStreams;
   private readonly exited: Promise<void>;
   private pending?: Pending;
+  private pendingPreview?: { id: string; resolve(result: BackgroundAppPreview): void; timer: NodeJS.Timeout };
   private closingTask?: Promise<void>;
 
   constructor(executable: string, onExit: () => void, onInventory: () => void) {
@@ -33,6 +34,8 @@ class DesktopTestWorker {
           onInventory();
         } else if (response.id === this.pending?.id) {
           this.finish(response.error ? new Error(response.error) : undefined, response.result);
+        } else if (response.id === this.pendingPreview?.id) {
+          this.finishPreview(response.result as BackgroundAppPreview);
         }
       } catch {
         this.finish(new Error("Некорректный ответ помощника тестирования."));
@@ -40,11 +43,15 @@ class DesktopTestWorker {
       }
     });
     this.child.stderr.resume();
-    this.child.stdin.on("error", (error) => this.finish(error));
+    this.child.stdin.on("error", (error) => {
+      this.finish(error);
+      this.finishPreview({ status: "unavailable" });
+    });
     this.child.on("error", (error) => this.finish(error));
     this.exited = new Promise((resolve) => this.child.once("close", () => {
       output.close();
       this.finish(new Error("Помощник тестирования завершился."));
+      this.finishPreview({ status: "ended" });
       onExit();
       resolve();
     }));
@@ -71,6 +78,25 @@ class DesktopTestWorker {
       this.pending = { id, timer, resolve, reject };
       this.child.stdin.write(JSON.stringify({ id, args: params }) + "\n");
     });
+  }
+
+  preview(): Promise<BackgroundAppPreview> {
+    if (this.closing) return Promise.resolve({ status: "ended" });
+    if (this.pendingPreview) return Promise.resolve({ status: "waiting" });
+    const id = randomUUID();
+    return new Promise(resolve => {
+      const timer = setTimeout(() => this.finishPreview({ status: "unavailable" }), 3000);
+      this.pendingPreview = { id, resolve, timer };
+      this.child.stdin.write(JSON.stringify({ id, preview: true }) + "\n");
+    });
+  }
+
+  private finishPreview(result: BackgroundAppPreview) {
+    const pending = this.pendingPreview;
+    if (!pending) return;
+    this.pendingPreview = undefined;
+    clearTimeout(pending.timer);
+    pending.resolve(result);
   }
 
   cancel() {
@@ -125,8 +151,15 @@ export class AppTesting {
   }
 
   async stopBackgroundRun(id: string) {
-    const worker = [...this.workers.values()].find(item => item.backgroundRun?.id === id);
-    await worker?.close();
+    await this.backgroundWorker(id)?.close();
+  }
+
+  previewBackgroundRun(id: string): Promise<BackgroundAppPreview> {
+    return this.backgroundWorker(id)?.preview() ?? Promise.resolve({ status: "ended" });
+  }
+
+  private backgroundWorker(id: string) {
+    return [...this.workers.values()].find(item => item.backgroundRun?.id === id);
   }
 
   async request(conversationId: string, params: Params): Promise<unknown> {

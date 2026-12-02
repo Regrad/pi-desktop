@@ -20,6 +20,7 @@ import { installImageContextMenu } from "./image-context-menu.js";
 import { installEditorContextMenu } from "./editor-context-menu.js";
 import { translateUi, type InterfaceLanguage } from "../shared/interface-language.js";
 import { AppTesting } from "./app-testing.js";
+import { registerBackgroundPreviews } from "./background-preview.js";
 import type { AppTestSettings } from "../shared/app-testing.js";
 import type { WebAccessSettings } from "../shared/web-access.js";
 import type { SaveWebSearchSettings } from "../shared/web-search.js";
@@ -154,6 +155,7 @@ function registerIpc(): void {
   ipcMain.handle("desktop:save-app-test-settings", (_event, input: AppTestSettings) => appTesting.configure(input));
   ipcMain.handle("desktop:background-app-runs", () => appTesting.backgroundRuns());
   ipcMain.handle("desktop:stop-background-app", (_event, id: string) => appTesting.stopBackgroundRun(id));
+  registerBackgroundPreviews(appTesting, projectRoot, () => mainWindow, t);
   ipcMain.handle("desktop:save-web-access-settings", async (_event, settings: WebAccessSettings) => (await ensureWebAccess()).configure(settings));
   const webSearch = createWebSearchSettings(projectRoot, store.agentDir);
   ipcMain.handle("desktop:get-web-search-settings", (event) => {

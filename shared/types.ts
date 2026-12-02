@@ -440,6 +440,7 @@ export interface PiDesktopApi {
   getAppTestStatus(): Promise<import("./app-testing.js").AppTestStatus>;
   saveAppTestSettings(settings: import("./app-testing.js").AppTestSettings): Promise<import("./app-testing.js").AppTestStatus>;
   getBackgroundAppRuns(): Promise<import("./app-testing.js").BackgroundAppRun[]>;
+  showBackgroundApp(id: string): Promise<void>;
   stopBackgroundApp(id: string): Promise<void>;
   onBackgroundAppRunsChanged(listener: (runs: import("./app-testing.js").BackgroundAppRun[]) => void): () => void;
   getWebAccessSettings(): Promise<import("./web-access.js").WebAccessStatus>;

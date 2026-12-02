@@ -23,6 +23,7 @@ internal sealed class AppTesting : IDisposable
         var monitor = session.PublishProcesses(output, monitorCancellation.Token);
         CancellationTokenSource? cancellation = null;
         Task? pending = null;
+        Task? preview = null;
         string? activeId = null;
         try
         {
@@ -30,6 +31,14 @@ internal sealed class AppTesting : IDisposable
             {
                 var request = JsonNode.Parse(line)?.AsObject() ?? throw new InvalidDataException();
                 var id = request["id"]?.GetValue<string>() ?? throw new InvalidDataException();
+                if (request["preview"]?.GetValue<bool>() == true)
+                {
+                    if (preview is { IsCompleted: false })
+                        output.WriteLine(new JsonObject { ["id"] = id, ["result"] = PreviewStatus("unavailable") }.ToJsonString());
+                    else
+                        preview = Task.Run(() => output.WriteLine(new JsonObject { ["id"] = id, ["result"] = session.Preview() }.ToJsonString()));
+                    continue;
+                }
                 if (request["cancel"]?.GetValue<bool>() == true)
                 {
                     if (id == Volatile.Read(ref activeId)) cancellation?.Cancel();
@@ -63,6 +72,29 @@ internal sealed class AppTesting : IDisposable
                 await monitor;
             }
             finally { cancellation?.Dispose(); }
+        }
+    }
+
+    private static JsonObject PreviewStatus(string status) => new() { ["status"] = status };
+
+    private JsonObject Preview()
+    {
+        DesktopTestProcess? current;
+        lock (appLock) current = app;
+        if (current is not { Visible: false }) return PreviewStatus("ended");
+        try
+        {
+            return current.OnDesktop(desktop =>
+            {
+                var window = DesktopTestWindow.List(current, desktop).FirstOrDefault();
+                if (window is null) return PreviewStatus(current.Running ? "waiting" : "ended");
+                var screenshot = window.Screenshot(maxSide: 1200);
+                return new JsonObject { ["status"] = "frame", ["data"] = screenshot["data"]!.DeepClone() };
+            });
+        }
+        catch (Exception error) when (error is InvalidOperationException or Win32Exception)
+        {
+            return PreviewStatus("unavailable");
         }
     }
 

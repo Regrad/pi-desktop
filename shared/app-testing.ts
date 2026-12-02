@@ -17,3 +17,7 @@ export interface BackgroundAppRun {
   executable: string;
   processes: BackgroundAppProcess[];
 }
+
+export type BackgroundAppPreview =
+  | { status: "frame"; data: string }
+  | { status: "waiting" | "unavailable" | "ended" };
