@@ -65,7 +65,7 @@ export default function planningExtension(pi: ExtensionAPI, read = readDesktopPl
     if (locked() || accessRestricted()) return { result: { output: "Команды терминала недоступны до согласования изменений.", exitCode: 1, cancelled: false, truncated: false } };
   });
   pi.registerTool({ name: "request_changes", label: "Согласование изменений",
-    description: "Request approval for the proposal you just explained ONCE in visible chat text, including scope and significant risks. Call with {} as your final action. Pi Desktop captures that message and ends the turn automatically. Do not repeat the proposal in arguments, announce a card, or add a waiting reply. This grants no permission: wait for interface approval and the user's next message. In Plan mode use the planning document's review instead. Current access state is provided in context.",
+    description: "Use only in Agree first when Plan mode is off. Request approval for the proposal you just explained ONCE in visible chat text, including scope and significant risks. Call with {} as your final action. Pi Desktop captures that message and ends the turn automatically. Do not repeat the proposal in arguments, announce a card, or add a waiting reply. Wait for interface approval and the user's next message. Current access state is provided in context.",
     parameters: Type.Object({}, { additionalProperties: false }),
     async execute(id, _params, signal) {
       const result = await request("request_changes", { toolCallId: id }, signal);

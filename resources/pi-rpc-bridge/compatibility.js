@@ -33,12 +33,19 @@ async function patchFile(file, patch) {
   if (result !== source) await writeFile(file, result, "utf8");
 }
 
-function patchDesktopPromptIdentity(source) {
-  const upstream = "You are a coding assistant running inside pi, a coding agent harness.";
-  const desktop = "You are a coding assistant running inside Pi Desktop.";
-  if (source.includes(desktop)) return source;
-  if (source.split(upstream).length !== 2) throw new Error("Pi Desktop system prompt no longer matches pinned Pi.");
-  return source.replace(upstream, desktop);
+function patchDesktopSystemPrompt(source, prompt) {
+  const defaultPreambles = [
+    "You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.",
+    "You are a coding assistant running inside Pi Desktop. Help users inspect files, run commands, and modify code.",
+  ].map(text => JSON.stringify(text));
+  const customPreamble = "promptSections.preamble = customPrompt;";
+  const desktopPreamble = JSON.stringify(prompt);
+  const desktopWithCustom = `promptSections.preamble = ${JSON.stringify(prompt + "\n\n")} + customPrompt;`;
+  if (source.includes(desktopPreamble) && source.includes(desktopWithCustom)) return source;
+  const original = defaultPreambles.find(value => source.split(value).length === 2);
+  if (!original || source.split(customPreamble).length !== 2)
+    throw new Error("Pi Desktop system prompt no longer matches pinned Pi.");
+  return source.replace(original, () => desktopPreamble).replace(customPreamble, () => desktopWithCustom);
 }
 
 export async function applyContextCompatibility(coreRoot) {
@@ -48,7 +55,8 @@ export async function applyContextCompatibility(coreRoot) {
   await patchFile(path.join(directory, "messages.js"), patchServiceMessages);
   await patchFile(path.join(directory, "compaction", "compaction.js"), patchDesktopCompaction);
   await patchFile(path.join(directory, "agent-session.js"), patchDesktopContinuation);
-  await patchFile(path.join(directory, "system-prompt.js"), patchDesktopPromptIdentity);
+  const prompt = new TextDecoder("utf-8", { fatal: true }).decode(await readFile(path.join(bridgeRoot, "desktop-system-prompt.md"))).trimEnd();
+  await patchFile(path.join(directory, "system-prompt.js"), source => patchDesktopSystemPrompt(source, prompt));
   await patchFile(path.join(directory, "tools", "bash.js"), patchShellTimeout);
   await patchFile(path.join(directory, "tools", "bash.js"), patchShellEnvironment);
   await copyFile(path.join(bridgeRoot, "windows-bash.js"), path.join(directory, "tools", "desktop-windows-bash.js"));

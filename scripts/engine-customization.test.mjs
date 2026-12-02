@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import http from "node:http";
-import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, writeFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
@@ -9,8 +9,9 @@ import { pathToFileURL } from "node:url";
 const appRoot = process.env.PI_TEST_APP_ROOT || process.cwd();
 const { PiRpcProcess } = await import(pathToFileURL(path.join(appRoot, "dist-electron/electron/pi-rpc-process.js")));
 const tempRoot = process.platform === "win32" ? "C:/AI_Temp" : tmpdir();
+const desktopPrompt = (await readFile(path.join(appRoot, "resources/pi-rpc-bridge/desktop-system-prompt.md"), "utf8")).trimEnd();
 
-for (const context of ["ordinary chat", "additional project folders", "explicit global file"]) {
+for (const context of ["ordinary chat", "additional project folders", "explicit system and global files"]) {
   test(`customization reaches model requests and reloads: ${context}`, { timeout: 30000 }, async () => {
     await mkdir(tempRoot, { recursive: true });
     const folder = await mkdtemp(path.join(tempRoot, "pi-customization-"));
@@ -18,6 +19,9 @@ for (const context of ["ordinary chat", "additional project folders", "explicit 
     await mkdir(agentDir);
     const globalFile = path.join(agentDir, "APPEND_SYSTEM.md");
     const projectContext = "Additional directories supplied by the user: C:/fixture-project";
+    const customSystem = "CUSTOM_PREAMBLE: Review the context before answering.";
+    const hasCustomSystem = context === "explicit system and global files";
+    if (hasCustomSystem) await writeFile(path.join(agentDir, "SYSTEM.md"), customSystem, "utf8");
     await writeFile(globalFile, "CUSTOM_RULE_BEFORE: Запрашивай разрешение перед правками.", "utf8");
     await writeFile(path.join(agentDir, "settings.json"), JSON.stringify({ packages: [] }));
     const captured = [];
@@ -46,7 +50,7 @@ for (const context of ["ordinary chat", "additional project folders", "explicit 
         cwd: folder, agentDir, sessionsDir: path.join(folder, "sessions"), sessionId: "customization-fixture",
         provider: "fixture", model: "fixture", isolatedExtensions: [],
         appendSystemPrompt: context === "additional project folders" ? projectContext
-          : context === "explicit global file" ? globalFile : undefined,
+          : hasCustomSystem ? globalFile : undefined,
         mcpEntryPath: "unused", mcpDirectTools: [], onExtensionUi() {}, onExit() {},
         onEvent(event) { if (event.type === "agent_settled") settle?.(); },
       });
@@ -56,8 +60,12 @@ for (const context of ["ordinary chat", "additional project folders", "explicit 
         await done;
         const request = captured.at(-1);
         assert.ok(request, "No request reached the fixture provider");
-        return request.messages.filter(message => ["system", "developer"].includes(message.role))
+        const system = request.messages.filter(message => ["system", "developer"].includes(message.role))
           .map(message => typeof message.content === "string" ? message.content : JSON.stringify(message.content)).join("\n");
+        assert.ok(system.startsWith(desktopPrompt), "Built-in rules come before customization");
+        assert.equal(system.split(desktopPrompt).length - 1, 1, "The app appends its built-in rules only once");
+        if (hasCustomSystem) assert.ok(system.startsWith(desktopPrompt + "\n\n" + customSystem));
+        return system;
       };
       const checkProject = system => {
         if (context === "additional project folders") assert.ok(system.includes(projectContext));
