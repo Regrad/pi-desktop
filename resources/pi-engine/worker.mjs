@@ -41,6 +41,7 @@ try {
   initializeThemeValidation();
   const options = JSON.parse(process.env.PI_DESKTOP_ENGINE_OPTIONS || "{}");
   delete process.env.PI_DESKTOP_ENGINE_OPTIONS;
+  process.env.PI_DESKTOP_BUILTIN_PROMPT_DISABLED = options.builtinPromptDisabled === true ? "1" : "0";
   const cwd = options.cwd || process.cwd();
   const agentDir = options.agentDir || process.env.PI_CODING_AGENT_DIR;
   if (!agentDir || !options.sessionsDir) throw new Error("Embedded engine requires agentDir and sessionsDir");

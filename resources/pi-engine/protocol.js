@@ -897,6 +897,8 @@ export async function runRpcMode(runtimeHost) {
                     return error(id, "reload", "Wait for the current operation to finish before reloading");
                 }
                 await session.reload();
+                if (typeof command.builtinPromptDisabled === "boolean")
+                    process.env.PI_DESKTOP_BUILTIN_PROMPT_DISABLED = command.builtinPromptDisabled ? "1" : "0";
                 return success(id, "reload");
             }
             // =================================================================

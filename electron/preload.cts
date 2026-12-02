@@ -86,6 +86,8 @@ const api: PiDesktopApi = {
   respondToExtensionUi: (conversationId, response) =>
     ipcRenderer.invoke("pi:extension-ui-response", conversationId, response),
   getGlobalPrompt: () => ipcRenderer.invoke("desktop:get-global-prompt"),
+  getBuiltinPromptDisabled: () => ipcRenderer.invoke("desktop:get-builtin-prompt-disabled"),
+  setBuiltinPromptDisabled: disabled => ipcRenderer.invoke("desktop:set-builtin-prompt-disabled", disabled),
   getComfySettings: () => ipcRenderer.invoke("desktop:get-comfy-settings"),
   saveComfySettings: (settings) => ipcRenderer.invoke("desktop:save-comfy-settings", settings),
   checkComfyConnection: (url) => ipcRenderer.invoke("desktop:check-comfy-connection", url),

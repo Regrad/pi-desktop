@@ -1515,7 +1515,7 @@ export class PiManager {
   private async reloadRuntimeResources(runtime: RuntimeRecord): Promise<void> {
     runtime.extensionUi = createExtensionUiState();
     runtime.extensionErrors = [];
-    await runtime.rpc.request("reload");
+    await runtime.rpc.request("reload", { builtinPromptDisabled: this.store.getBuiltinPromptDisabled() });
     const commandsData = await runtime.rpc.request<{
       commands: ConversationSnapshot["commands"];
     }>("get_commands");
@@ -1833,6 +1833,7 @@ export class PiManager {
       model: conversation.model,
       thinkingLevel: conversation.thinkingLevel,
       appendSystemPrompt: remote ? path.join(this.store.agentDir, "APPEND_SYSTEM.md") : appendSystemPrompt,
+      builtinPromptDisabled: this.store.getBuiltinPromptDisabled(),
       goalExtensionPath: fileURLToPath(
         new URL("./goal-extension.js", import.meta.url),
       ),

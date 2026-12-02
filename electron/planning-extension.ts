@@ -34,7 +34,9 @@ export default function planningExtension(pi: ExtensionAPI, read = readDesktopPl
     pi.setActiveTools([...new Set([...pi.getActiveTools(), "grep", "find", "ls"])]);
   });
   // The policy never depends on the current mode: only the tail state message changes.
-  pi.on("before_agent_start", event => ({ systemPrompt: `${event.systemPrompt}\n\n${planningPolicy}\n${accessPolicy}` }));
+  pi.on("before_agent_start", event => ({
+    systemPrompt: `${event.systemPrompt}\n\n${planningPolicy}\n${accessPolicy(process.env.PI_DESKTOP_BUILTIN_PROMPT_DISABLED === "1")}`,
+  }));
   pi.on("context", event => {
     const state = read();
     observedRevision = state?.revision ?? 0;

@@ -23,6 +23,7 @@ export interface PiRpcProcessOptions {
   model?: string;
   thinkingLevel?: string;
   appendSystemPrompt?: string;
+  builtinPromptDisabled?: boolean;
   goalExtensionPath?: string;
   planExtensionPath?: string;
   planningExtensionPath?: string;
@@ -73,6 +74,7 @@ export class PiRpcProcess {
       sessionFile: this.options.sessionFile, provider: this.options.provider,
       model: this.options.model, thinkingLevel: this.options.thinkingLevel,
       appendSystemPrompt: this.options.appendSystemPrompt,
+      builtinPromptDisabled: this.options.builtinPromptDisabled,
       extensions, isolated: Boolean(this.options.isolatedExtensions),
     };
     const args = [this.options.enginePath];

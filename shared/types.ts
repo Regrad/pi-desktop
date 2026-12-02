@@ -513,6 +513,8 @@ export interface PiDesktopApi {
   renameConversation(conversationId: string, title: string): Promise<void>;
   respondToExtensionUi(conversationId: string, response: Record<string, unknown>): Promise<void>;
   getGlobalPrompt(): Promise<string>;
+  getBuiltinPromptDisabled(): Promise<boolean>;
+  setBuiltinPromptDisabled(disabled: boolean): Promise<boolean>;
   getComfySettings(): Promise<import("./comfy.js").ComfySettings>;
   saveComfySettings(settings: import("./comfy.js").ComfySettings): Promise<import("./comfy.js").ComfySettings>;
   checkComfyConnection(url: string): Promise<string>;

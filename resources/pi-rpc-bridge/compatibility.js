@@ -34,18 +34,21 @@ async function patchFile(file, patch) {
 }
 
 function patchDesktopSystemPrompt(source, prompt) {
-  const defaultPreambles = [
-    "You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.",
-    "You are a coding assistant running inside Pi Desktop. Help users inspect files, run commands, and modify code.",
-  ].map(text => JSON.stringify(text));
+  const upstreamPreamble = JSON.stringify("You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.");
+  const desktopIdentity = JSON.stringify("You are a coding assistant running inside Pi Desktop. Help users inspect files, run commands, and modify code.");
   const customPreamble = "promptSections.preamble = customPrompt;";
   const desktopPreamble = JSON.stringify(prompt);
-  const desktopWithCustom = `promptSections.preamble = ${JSON.stringify(prompt + "\n\n")} + customPrompt;`;
-  if (source.includes(desktopPreamble) && source.includes(desktopWithCustom)) return source;
-  const original = defaultPreambles.find(value => source.split(value).length === 2);
-  if (!original || source.split(customPreamble).length !== 2)
+  const desktopPrefix = JSON.stringify(prompt + "\n\n");
+  const disabled = 'process.env.PI_DESKTOP_BUILTIN_PROMPT_DISABLED === "1"';
+  const defaultWithPreference = `${disabled} ? ${desktopIdentity} : ${desktopPreamble}`;
+  const customWithPreference = `promptSections.preamble = ${disabled} ? customPrompt : ${desktopPrefix} + customPrompt;`;
+  if (source.includes(defaultWithPreference) && source.includes(customWithPreference)) return source;
+  const original = [upstreamPreamble, desktopIdentity, desktopPreamble].find(value => source.split(value).length === 2);
+  const originalCustom = [customPreamble, `promptSections.preamble = ${desktopPrefix} + customPrompt;`]
+    .find(value => source.split(value).length === 2);
+  if (!original || !originalCustom)
     throw new Error("Pi Desktop system prompt no longer matches pinned Pi.");
-  return source.replace(original, () => desktopPreamble).replace(customPreamble, () => desktopWithCustom);
+  return source.replace(original, () => defaultWithPreference).replace(originalCustom, () => customWithPreference);
 }
 
 export async function applyContextCompatibility(coreRoot) {

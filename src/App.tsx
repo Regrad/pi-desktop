@@ -91,6 +91,7 @@ import { BrowserPanel } from "./BrowserPanel";
 import { ComfySettingsPanel } from "./ComfySettings";
 import { WebAccessSettingsPanel } from "./WebAccessSettings";
 import { AppTestingSettings } from "./AppTestingSettings";
+import { BuiltinPromptSetting } from "./BuiltinPromptSetting";
 import { BackgroundApps } from "./BackgroundApps";
 import { WebSearchSettingsPanel } from "./WebSearchSettings";
 import { indexWebCitations, WebCitations, WebSearchActivity } from "./WebSearchSources";
@@ -3483,7 +3484,7 @@ function SettingsPage({
           {section === "customization" && (
             <>
               <h1>{t("Кастомизация")}</h1>
-              <p className="settings-lead">{t("Глобальные пользовательские инструкции, которые Pi добавляет к своему стандартному системному промпту во всех проектах.")}</p>
+              {!window.piDesktop.webClient && <BuiltinPromptSetting />}
               <h2>{t("Глобальный пользовательский промпт")}</h2>
               <div className="settings-card prompt-editor-card">
                 <textarea

@@ -80,9 +80,6 @@ const EMPTY_STATE: DesktopState = {
   compactions: {},
 };
 
-const DEFAULT_APPEND_SYSTEM_PROMPT =
-  "Before modifying any files, ask the user for permission.\n";
-
 const THINKING_LEVELS: ThinkingLevel[] = [
   "off",
   "minimal",
@@ -315,7 +312,7 @@ export class DataStore {
       await readFile(appendSystemPath);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-      await writeFile(appendSystemPath, DEFAULT_APPEND_SYSTEM_PROMPT, "utf8");
+      await writeFile(appendSystemPath, "", "utf8");
     }
     await this.migrateManagedMcpServers(path.join(this.agentDir, "mcp-adapter.json"));
     await this.migrateLegacySystemPrompt(appendSystemPath);
@@ -571,6 +568,18 @@ export class DataStore {
 
   async getGlobalPrompt(): Promise<string> {
     return readFile(path.join(this.agentDir, "APPEND_SYSTEM.md"), "utf8");
+  }
+
+  getBuiltinPromptDisabled(): boolean {
+    return existsSync(path.join(this.agentDir, "pi-desktop-builtin-prompt.disabled"));
+  }
+
+  async setBuiltinPromptDisabled(disabled: boolean): Promise<boolean> {
+    if (typeof disabled !== "boolean") throw new TypeError("Ожидалось состояние переключателя промпта.");
+    const preference = path.join(this.agentDir, "pi-desktop-builtin-prompt.disabled");
+    if (disabled) await writeFile(preference, "", { flag: "a" });
+    else await rm(preference, { force: true });
+    return disabled;
   }
 
   async saveGlobalPrompt(prompt: string): Promise<string> {

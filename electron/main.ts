@@ -342,6 +342,13 @@ function registerIpc(): void {
       piManager.respondToExtensionUi(conversationId, response),
   );
   ipcMain.handle("desktop:get-global-prompt", () => store.getGlobalPrompt());
+  ipcMain.handle("desktop:get-builtin-prompt-disabled", () => store.getBuiltinPromptDisabled());
+  ipcMain.handle("desktop:set-builtin-prompt-disabled", async (_event, disabled: boolean) => {
+    const saved = await store.setBuiltinPromptDisabled(disabled);
+    piManager.invalidateInstructions();
+    remoteRuntime?.invalidateInstructions();
+    return saved;
+  });
   ipcMain.handle("desktop:get-comfy-settings", () => loadComfySettings(store.dataDir));
   ipcMain.handle("desktop:save-comfy-settings", (_event, settings: ComfySettings) => saveComfySettings(store.dataDir, settings));
   ipcMain.handle("desktop:check-comfy-connection", (_event, url: string) => checkComfyConnection(url));

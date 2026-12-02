@@ -17,10 +17,13 @@ for (const context of ["ordinary chat", "additional project folders", "explicit 
     const folder = await mkdtemp(path.join(tempRoot, "pi-customization-"));
     const agentDir = path.join(folder, "agent");
     await mkdir(agentDir);
+    const goalStatePath = path.join(folder, "desktop-state.json");
+    await writeFile(goalStatePath, JSON.stringify({ conversations: [{ id: "customization-fixture" }] }));
     const globalFile = path.join(agentDir, "APPEND_SYSTEM.md");
     const projectContext = "Additional directories supplied by the user: C:/fixture-project";
     const customSystem = "CUSTOM_PREAMBLE: Review the context before answering.";
     const hasCustomSystem = context === "explicit system and global files";
+    const startsDisabled = hasCustomSystem;
     if (hasCustomSystem) await writeFile(path.join(agentDir, "SYSTEM.md"), customSystem, "utf8");
     await writeFile(globalFile, "CUSTOM_RULE_BEFORE: Запрашивай разрешение перед правками.", "utf8");
     await writeFile(path.join(agentDir, "settings.json"), JSON.stringify({ packages: [] }));
@@ -48,13 +51,15 @@ for (const context of ["ordinary chat", "additional project folders", "explicit 
         executablePath: process.env.PI_TEST_EXECUTABLE || process.execPath,
         enginePath: path.join(appRoot, "resources/pi-engine/worker.mjs"),
         cwd: folder, agentDir, sessionsDir: path.join(folder, "sessions"), sessionId: "customization-fixture",
+        appRoot, goalStatePath, planningExtensionPath: path.join(appRoot, "dist-electron/electron/planning-extension.js"),
+        builtinPromptDisabled: startsDisabled,
         provider: "fixture", model: "fixture", isolatedExtensions: [],
         appendSystemPrompt: context === "additional project folders" ? projectContext
           : hasCustomSystem ? globalFile : undefined,
         mcpEntryPath: "unused", mcpDirectTools: [], onExtensionUi() {}, onExit() {},
         onEvent(event) { if (event.type === "agent_settled") settle?.(); },
       });
-      const prompt = async () => {
+      const prompt = async (builtinEnabled = true) => {
         const done = new Promise(resolve => { settle = resolve; });
         await rpc.request("prompt", { message: "Read the instructions." });
         await done;
@@ -62,26 +67,36 @@ for (const context of ["ordinary chat", "additional project folders", "explicit 
         assert.ok(request, "No request reached the fixture provider");
         const system = request.messages.filter(message => ["system", "developer"].includes(message.role))
           .map(message => typeof message.content === "string" ? message.content : JSON.stringify(message.content)).join("\n");
-        assert.ok(system.startsWith(desktopPrompt), "Built-in rules come before customization");
-        assert.equal(system.split(desktopPrompt).length - 1, 1, "The app appends its built-in rules only once");
-        if (hasCustomSystem) assert.ok(system.startsWith(desktopPrompt + "\n\n" + customSystem));
+        if (builtinEnabled) assert.ok(system.startsWith(desktopPrompt), "Built-in rules come before customization");
+        assert.equal(system.split(desktopPrompt).length - 1, builtinEnabled ? 1 : 0);
+        if (hasCustomSystem) assert.ok(system.startsWith(builtinEnabled ? desktopPrompt + "\n\n" + customSystem : customSystem));
+        assert.equal(system.includes("Wait for a user message explicitly approving that proposal"), builtinEnabled);
+        assert.ok(system.includes("A chat message does not replace interface approval in Agree first."));
         return system;
       };
       const checkProject = system => {
         if (context === "additional project folders") assert.ok(system.includes(projectContext));
       };
       await rpc.start();
-      let system = await prompt();
+      let system = await prompt(!startsDisabled);
       assert.equal(system.split("CUSTOM_RULE_BEFORE").length - 1, 1, "Global rules must appear exactly once");
       assert.ok(system.includes("Запрашивай разрешение перед правками."));
       checkProject(system);
 
       await writeFile(globalFile, "CUSTOM_RULE_AFTER: Updated rules.", "utf8");
       await rpc.request("reload");
-      system = await prompt();
+      system = await prompt(!startsDisabled);
       assert.equal(system.split("CUSTOM_RULE_AFTER").length - 1, 1);
       assert.ok(!system.includes("CUSTOM_RULE_BEFORE"), "Reload kept obsolete rules");
       checkProject(system);
+
+      await rpc.request("reload", { builtinPromptDisabled: true });
+      system = await prompt(false);
+      assert.equal(system.split("CUSTOM_RULE_AFTER").length - 1, 1);
+      checkProject(system);
+
+      await rpc.request("reload", { builtinPromptDisabled: false });
+      assert.ok((await prompt()).includes("CUSTOM_RULE_AFTER"));
 
       await writeFile(globalFile, "", "utf8");
       await rpc.request("reload");
