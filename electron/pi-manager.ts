@@ -179,6 +179,7 @@ export class PiManager {
     private readonly browserRequest?: (conversationId: string, params: JsonObject) => Promise<unknown>,
     private readonly cancelBrowserRequests?: (conversationId: string) => void,
     private readonly appTestingRequest?: (conversationId: string, params: JsonObject) => Promise<unknown>,
+    private readonly disposeAppTest?: (conversationId: string) => Promise<void>,
   ) {}
 
   private publish(channel: string, payload: unknown): void {
@@ -1165,7 +1166,7 @@ export class PiManager {
       return { notebook, usage: notebookUsage(notebook ?? undefined, this.store.getNotebookCharacterLimit()) };
     }
     if (request.action === "desktop_app") {
-      if (!this.appTestingRequest || !request.params || typeof request.params !== "object") throw new Error("Тестовый компьютер недоступен.");
+      if (!this.appTestingRequest || !request.params || typeof request.params !== "object") throw new Error("Локальное тестирование недоступно.");
       if (this.runtimes.get(conversationId)?.runAborted) throw new Error("Тест отменён пользователем.");
       return this.appTestingRequest(conversationId, request.params as JsonObject);
     }
@@ -2679,6 +2680,7 @@ export class PiManager {
   }
 
   private async stopConversation(conversationId: string): Promise<void> {
+    await this.disposeAppTest?.(conversationId);
     this.invalidateStartup(conversationId);
     const goal = this.store
       .snapshot()

@@ -505,7 +505,7 @@ async function initializeDesktop(): Promise<void> {
   await store.initialize({ refreshSessions: false });
   protocol.handle("pi-generated", (request) => generatedMediaResponse(store.dataDir, request));
   browserManager = new BrowserManager(store.dataDir, () => mainWindow, state => mainWindow?.webContents.send("desktop:browser-changed", state));
-  appTesting = new AppTesting(store.dataDir, ensureWebAccess);
+  appTesting = new AppTesting(store.dataDir, projectRoot);
   piManager = new PiManager(store, () => mainWindow, (conversation) => {
     // inspectConversation captures the snapshot before Pi launches queued work.
     void piManager.inspectConversation(conversation.id).then((snapshot) => controlApi?.settled(conversation.id, snapshot)).catch((error) => writeDiagnostic("control-api-result", error));
@@ -513,7 +513,7 @@ async function initializeDesktop(): Promise<void> {
       new Notification({ title: "Pi Desktop", body: t("Задача завершена: {0}", conversation.title) }).show();
     }
   }, (channel, payload) => webAccess?.publish(channel, payload), undefined, (id, params) => browserManager.request(id, params), (id) => { browserManager.cancel(id); appTesting.cancel(id); },
-    (id, params) => appTesting.request(id, params));
+    (id, params) => appTesting.request(id, params), id => appTesting.disposeConversation(id));
   updateManager = new UpdateManager(store, projectRoot, process.execPath);
   registerIpc();
   await createWindow();
@@ -644,7 +644,7 @@ app.on("before-quit", (event) => {
   // session-read worker, a stalled cookies flush), and a surviving main process
   // keeps the portable application directory locked forever. The deadline reports
   // what stayed pending and exits anyway.
-  const pending = new Set(["startup tasks", "pi runtimes", "browser session", "remote runtime"]);
+  const pending = new Set(["startup tasks", "pi runtimes", "browser session", "app testing", "remote runtime"]);
   const track = async (name: string, task: Promise<unknown>): Promise<void> => {
     try { await task; } catch {
       // A failed cleanup is still a finished cleanup.
@@ -663,6 +663,7 @@ app.on("before-quit", (event) => {
     track("startup tasks", startupTasks.close()),
     track("pi runtimes", piManager.shutdown()),
     track("browser session", browserManager?.dispose()),
+    track("app testing", appTesting.dispose()),
   ]).then(async () => { if (remoteRuntime) await track("remote runtime", remoteRuntime.close()); else pending.delete("remote runtime"); })
     .finally(() => {
       clearTimeout(deadline);

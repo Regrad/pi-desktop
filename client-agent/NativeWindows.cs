@@ -34,29 +34,6 @@ internal static class NativeWindows
     [DllImport("user32.dll")] private static extern bool SetProcessDPIAware();
     internal static void EnableDpi() => SetProcessDPIAware();
     [DllImport("user32.dll")] private static extern int GetSystemMetrics(int metric);
-    [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
-    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint window, out int processId);
-    [DllImport("user32.dll")] private static extern bool SetForegroundWindow(nint window);
-    [DllImport("user32.dll")] private static extern bool GetWindowRect(nint window, out Rect bounds);
-    [StructLayout(LayoutKind.Sequential)] private struct Rect { public int Left, Top, Right, Bottom; }
-    internal readonly record struct AppArea(nint Window, int X, int Y, int Width, int Height);
-
-    internal static AppArea? ForegroundArea(int processId)
-    {
-        var window = GetForegroundWindow();
-        if (window == 0 || GetWindowThreadProcessId(window, out var owner) == 0 || owner != processId ||
-            !GetWindowRect(window, out var bounds)) return null;
-        var x = GetSystemMetrics(76); var y = GetSystemMetrics(77);
-        var left = Math.Max(x, bounds.Left); var top = Math.Max(y, bounds.Top);
-        var width = Math.Min(x + GetSystemMetrics(78), bounds.Right) - left;
-        var height = Math.Min(y + GetSystemMetrics(79), bounds.Bottom) - top;
-        return width > 0 && height > 0 ? new AppArea(window, left, top, width, height) : null;
-    }
-
-    internal static bool FocusApplication(nint window, int processId) =>
-        window != 0 && GetWindowThreadProcessId(window, out var owner) != 0 && owner == processId && SetForegroundWindow(window);
-
-    internal static JsonObject AppScreenshot(AppArea area) => Capture(area.X, area.Y, area.Width, area.Height);
     [DllImport("user32.dll")] private static extern nint GetDC(nint window);
     [DllImport("user32.dll")] private static extern int ReleaseDC(nint window, nint dc);
     [DllImport("gdi32.dll")] private static extern nint CreateCompatibleDC(nint dc);
@@ -116,10 +93,6 @@ internal static class NativeWindows
     private static JsonObject Screenshot()
     {
         var x = GetSystemMetrics(76); var y = GetSystemMetrics(77); var width = GetSystemMetrics(78); var height = GetSystemMetrics(79);
-        return Capture(x, y, width, height);
-    }
-    private static JsonObject Capture(int x, int y, int width, int height)
-    {
         if (width <= 0 || height <= 0 || (long)width * height > 40000000) throw new Exception("Недоступный или слишком большой рабочий стол");
         var screen = GetDC(0); var dc = CreateCompatibleDC(screen); var bitmap = CreateCompatibleBitmap(screen, width, height);
         if (screen == 0 || dc == 0 || bitmap == 0) { if (bitmap != 0) DeleteObject(bitmap); if (dc != 0) DeleteDC(dc); if (screen != 0) ReleaseDC(0, screen); throw new Exception("Не удалось получить рабочий стол"); }
@@ -131,19 +104,23 @@ internal static class NativeWindows
             var bytes = new byte[checked(width * height * 4)];
             var info = new BitmapInfo { Size = 40, Width = width, Height = -height, Planes = 1, Bits = 32 };
             if (GetDIBits(dc, bitmap, 0, (uint)height, bytes, ref info, 0) != height) throw new Exception("Не удалось прочитать снимок");
-            using var png = new MemoryStream(); png.Write(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 });
-            var header = new byte[13]; Put(header, 0, (uint)width); Put(header, 4, (uint)height); header[8] = 8; header[9] = 2; Chunk(png, "IHDR", header);
-            using var compressed = new MemoryStream();
-            using (var zlib = new ZLibStream(compressed, CompressionLevel.Fastest, true))
-            {
-                var row = new byte[checked(width * 3 + 1)];
-                for (var line = 0; line < height; line++) { for (var column = 0; column < width; column++) { var offset = (line * width + column) * 4; row[1 + column * 3] = bytes[offset + 2]; row[2 + column * 3] = bytes[offset + 1]; row[3 + column * 3] = bytes[offset]; } zlib.Write(row); }
-            }
-            Chunk(png, "IDAT", compressed.ToArray()); Chunk(png, "IEND", Array.Empty<byte>());
-            if (png.Length > 8 * 1024 * 1024) throw new Exception("Снимок превышает предел передачи 8 МБ");
-            return new JsonObject { ["data"] = Convert.ToBase64String(png.ToArray()), ["mimeType"] = "image/png", ["width"] = width, ["height"] = height, ["x"] = x, ["y"] = y };
+            return EncodeScreenshot(bytes, width, height, x, y);
         }
         finally { SelectObject(dc, previous); DeleteObject(bitmap); DeleteDC(dc); ReleaseDC(0, screen); }
+    }
+    internal static JsonObject EncodeScreenshot(byte[] bytes, int width, int height, int x = 0, int y = 0)
+    {
+        using var png = new MemoryStream(); png.Write(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 });
+        var header = new byte[13]; Put(header, 0, (uint)width); Put(header, 4, (uint)height); header[8] = 8; header[9] = 2; Chunk(png, "IHDR", header);
+        using var compressed = new MemoryStream();
+        using (var zlib = new ZLibStream(compressed, CompressionLevel.Fastest, true))
+        {
+            var row = new byte[checked(width * 3 + 1)];
+            for (var line = 0; line < height; line++) { for (var column = 0; column < width; column++) { var offset = (line * width + column) * 4; row[1 + column * 3] = bytes[offset + 2]; row[2 + column * 3] = bytes[offset + 1]; row[3 + column * 3] = bytes[offset]; } zlib.Write(row); }
+        }
+        Chunk(png, "IDAT", compressed.ToArray()); Chunk(png, "IEND", Array.Empty<byte>());
+        if (png.Length > 8 * 1024 * 1024) throw new Exception("Снимок превышает предел передачи 8 МБ");
+        return new JsonObject { ["data"] = Convert.ToBase64String(png.ToArray()), ["mimeType"] = "image/png", ["width"] = width, ["height"] = height, ["x"] = x, ["y"] = y };
     }
     private static void Put(byte[] target, int offset, uint value) { target[offset] = (byte)(value >> 24); target[offset + 1] = (byte)(value >> 16); target[offset + 2] = (byte)(value >> 8); target[offset + 3] = (byte)value; }
     private static void Chunk(Stream stream, string type, byte[] data)

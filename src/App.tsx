@@ -2969,7 +2969,7 @@ function SettingsPage({
         <div className="settings-inner">
           {section === "comfyui" && <ComfySettingsPanel />}
           {section === "web-access" && <WebAccessSettingsPanel />}
-          {section === "app-testing" && <><AppTestingSettings /><WebAccessSettingsPanel runnerOnly /></>}
+          {section === "app-testing" && <AppTestingSettings />}
           {section === "web-search" && <WebSearchSettingsPanel />}
           {section === "general" && (
             <>

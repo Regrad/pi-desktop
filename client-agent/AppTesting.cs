@@ -1,157 +1,175 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Text;
 using System.Text.Json.Nodes;
-using System.Text.RegularExpressions;
 
-internal static class AppTesting
+internal sealed class AppTesting : IDisposable
 {
-    private static readonly SemaphoreSlim Serial = new(1, 1);
-    private static Process? running;
-    private static string? owner;
-    private static (string Id, NativeWindows.AppArea Area)? frame;
+    private DesktopTestProcess? app;
+    private (string Id, DesktopTestWindow Window)? frame;
+    private nint inputTarget;
 
-    internal static async Task<JsonObject> Execute(JsonObject args, CancellationToken token)
+    internal static async Task Run()
     {
-        string Text(string name) => args[name]?.GetValue<string>() ?? "";
-        var host = Text("hostName").Split('.')[0];
-        if (string.IsNullOrWhiteSpace(host) || host.Equals(Environment.MachineName, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("Фоновый запуск требует отдельного тестового компьютера.");
-        var conversation = Text("owner");
-        if (!Guid.TryParse(conversation, out _)) throw new ArgumentException("Неверный идентификатор чата.");
-        await Serial.WaitAsync(token);
+        NativeWindows.EnableDpi();
+        using var session = new AppTesting();
+        using var input = new StreamReader(Console.OpenStandardInput(), Encoding.UTF8);
+        using var stdout = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true };
+        var output = TextWriter.Synchronized(stdout);
+        CancellationTokenSource? cancellation = null;
+        Task? pending = null;
+        string? activeId = null;
         try
         {
-            token.ThrowIfCancellationRequested();
-            if (running?.HasExited == true) Clear();
-            var action = Text("action");
-            if (action == "state" && (running is null || owner != conversation))
-                return new JsonObject { ["running"] = false, ["busy"] = running is not null };
-            if (action == "launch")
+            while (await input.ReadLineAsync() is { } line)
             {
-                if (running is not null) throw new InvalidOperationException("На тестовом компьютере уже запущено приложение.");
-                var executable = Executable(Text("executable"));
-                var cwd = string.IsNullOrEmpty(Text("cwd")) ? Path.GetDirectoryName(executable)! : LocalPath(Text("cwd"));
-                if (!Directory.Exists(cwd)) throw new DirectoryNotFoundException(cwd);
-                var info = new ProcessStartInfo(executable) { WorkingDirectory = cwd, UseShellExecute = false, CreateNoWindow = true };
-                if (args["arguments"] is JsonArray arguments)
+                var request = JsonNode.Parse(line)?.AsObject() ?? throw new InvalidDataException();
+                var id = request["id"]?.GetValue<string>() ?? throw new InvalidDataException();
+                if (request["cancel"]?.GetValue<bool>() == true)
                 {
-                    if (arguments.Count > 64) throw new ArgumentException("Слишком много аргументов.");
-                    foreach (var item in arguments)
-                    {
-                        var value = item?.GetValue<string>() ?? "";
-                        if (value.Length > 4096 || value.Contains('\0')) throw new ArgumentException("Неверный аргумент запуска.");
-                        info.ArgumentList.Add(value);
-                    }
+                    if (id == Volatile.Read(ref activeId)) cancellation?.Cancel();
+                    continue;
                 }
-                running = Process.Start(info) ?? throw new InvalidOperationException("Windows не запустила приложение.");
-                owner = conversation;
-                if (token.IsCancellationRequested)
+                if (Volatile.Read(ref activeId) is not null)
                 {
-                    Stop();
-                    token.ThrowIfCancellationRequested();
+                    output.WriteLine(new JsonObject { ["id"] = id, ["error"] = "Предыдущее действие ещё выполняется." }.ToJsonString());
+                    continue;
                 }
-                return State(running);
+                cancellation?.Dispose();
+                cancellation = new CancellationTokenSource();
+                Volatile.Write(ref activeId, id);
+                var token = cancellation.Token;
+                pending = Task.Run(async () => {
+                    var response = new JsonObject { ["id"] = id };
+                    try { response["result"] = await session.Execute(request["args"]!.AsObject(), token); }
+                    catch (Exception error) { response["error"] = error.Message; }
+                    Volatile.Write(ref activeId, null);
+                    output.WriteLine(response.ToJsonString());
+                });
             }
-            if (running is not { } target || owner != conversation)
-                throw new InvalidOperationException("Запустите приложение в этом чате.");
-            if (action == "state") return State(target);
-            if (action == "stop") { Stop(); return new JsonObject { ["running"] = false }; }
-            if (action == "fps") return await Measure(target, Text("presentMonPath"), args["seconds"]?.GetValue<int>() ?? 5, token);
-
-            var current = NativeWindows.ForegroundArea(target.Id);
-            if (action == "focus")
-                return new JsonObject { ["focused"] = current is not null || NativeWindows.FocusApplication(target.MainWindowHandle, target.Id) };
-            if (current is not { } area) throw new InvalidOperationException("Окно приложения не активно в тестовой сессии. Попробуйте focus или откройте сессию для проверки.");
-            if (action == "screenshot")
-            {
-                var image = NativeWindows.AppScreenshot(area);
-                if (NativeWindows.ForegroundArea(target.Id) != area) throw new InvalidOperationException("Окно сменилось во время захвата.");
-                var id = Guid.NewGuid().ToString();
-                frame = (id, area);
-                image["frameId"] = id;
-                image.Remove("x");
-                image.Remove("y");
-                return image;
-            }
-            if (action is "click" or "move")
-            {
-                if (frame is not { } last || last.Id != Text("frameId") || last.Area != area)
-                    throw new InvalidOperationException("Положение окна изменилось. Сделайте новый скриншот.");
-                var x = args["x"] is JsonNode xNode ? checked((int)xNode.GetValue<double>()) : -1;
-                var y = args["y"] is JsonNode yNode ? checked((int)yNode.GetValue<double>()) : -1;
-                if (x < 0 || y < 0 || x >= area.Width || y >= area.Height) throw new ArgumentOutOfRangeException(nameof(args), "Координаты вне окна.");
-                return NativeWindows.Computer(new JsonObject { ["action"] = action, ["x"] = area.X + x, ["y"] = area.Y + y, ["button"] = Text("button") });
-            }
-            if (action == "key") return NativeWindows.Computer(new JsonObject { ["action"] = action, ["key"] = Text("key") });
-            if (action == "text") return NativeWindows.Computer(new JsonObject { ["action"] = action, ["text"] = Text("text") });
-            if (action == "scroll") return NativeWindows.Computer(new JsonObject { ["action"] = action, ["delta"] = args["delta"]?.DeepClone() });
-            throw new ArgumentException("Неизвестное действие тестового компьютера.");
         }
-        finally { Serial.Release(); }
+        finally
+        {
+            cancellation?.Cancel();
+            try { if (pending is not null) await pending; }
+            finally { cancellation?.Dispose(); }
+        }
     }
 
-    private static JsonObject State(Process process)
+    private async Task<JsonObject> Execute(JsonObject args, CancellationToken token)
     {
-        process.Refresh();
-        if (process.HasExited) return new JsonObject { ["running"] = false, ["pid"] = process.Id, ["exitCode"] = process.ExitCode };
-        return new JsonObject {
-            ["running"] = true, ["pid"] = process.Id, ["windowReady"] = process.MainWindowHandle != 0,
-            ["focused"] = NativeWindows.ForegroundArea(process.Id) is not null,
-        };
+        string Text(string name) => args[name]?.GetValue<string>() ?? "";
+        var action = Text("action");
+        token.ThrowIfCancellationRequested();
+        if (app is { Running: false }) Dispose();
+        if (action == "state" && app is null) return new JsonObject { ["running"] = false };
+        if (action == "stop") { Dispose(); return new JsonObject { ["running"] = false }; }
+        if (action == "launch")
+        {
+            if (app is not null) throw new InvalidOperationException("Сначала завершите приложение, запущенное в этом чате.");
+            var executable = Executable(Text("executable"));
+            var cwd = string.IsNullOrEmpty(Text("cwd")) ? Path.GetDirectoryName(executable)! : LocalPath(Text("cwd"));
+            var arguments = (args["arguments"] as JsonArray)?.Select(arg => arg!.GetValue<string>()).ToArray() ?? [];
+            if (arguments.Length > 64 || arguments.Any(arg => arg.Length > 4096) || arguments.Sum(arg => arg.Length) > 16000)
+                throw new ArgumentException("Слишком длинная командная строка.");
+            var mode = Text("mode");
+            if (mode is not ("" or "background" or "visible")) throw new ArgumentException("Неизвестный режим запуска.");
+            app = new DesktopTestProcess(executable, cwd, arguments, mode == "visible");
+            if (token.IsCancellationRequested) { Dispose(); token.ThrowIfCancellationRequested(); }
+            return new JsonObject { ["running"] = app.Running, ["pid"] = app.Pid, ["mode"] = Mode(app) };
+        }
+
+        var current = app ?? throw new InvalidOperationException("Сначала запустите приложение в этом чате.");
+        var selected = Text("windowId");
+        if (action == "fps")
+        {
+            var pid = current.OnDesktop(desktop => {
+                var windows = DesktopTestWindow.List(current, desktop);
+                return selected.Length == 0 ? windows.FirstOrDefault()?.Pid ?? current.Pid
+                    : windows.FirstOrDefault(window => window.Id == selected)?.Pid ?? throw StaleWindow();
+            });
+            return await Measure(pid, Text("presentMonPath"), args["seconds"]?.GetValue<int>() ?? 5, token);
+        }
+        return current.OnDesktop(desktop =>
+        {
+            var windows = DesktopTestWindow.List(current, desktop);
+            if (action == "state")
+            {
+                var items = new JsonArray();
+                foreach (var item in windows) items.Add((JsonNode)item.Describe());
+                return new JsonObject { ["running"] = current.Running, ["pid"] = current.Pid, ["mode"] = Mode(current), ["windows"] = items };
+            }
+            if (action is "click" or "move" or "scroll")
+            {
+                var last = frame;
+                if (last is null || last.Value.Id != Text("frameId") || !windows.Contains(last.Value.Window))
+                    throw new InvalidOperationException("Нужен новый снимок окна и его frameId.");
+                var window = last.Value.Window;
+                int x = args["x"]?.GetValue<int>() ?? -1, y = args["y"]?.GetValue<int>() ?? -1;
+                if (x < 0 || y < 0 || x >= window.Width || y >= window.Height)
+                    throw new ArgumentOutOfRangeException(nameof(args), "Координаты вне окна.");
+                var target = window.Pointer(action, x, y, Text("button") == "right", args["delta"]?.GetValue<int>() ?? 0);
+                if (action == "click") inputTarget = target;
+                return new JsonObject { ["queued"] = true };
+            }
+            var chosen = selected.Length == 0 ? windows.FirstOrDefault() : windows.FirstOrDefault(window => window.Id == selected);
+            if (chosen is null) throw StaleWindow();
+            switch (action)
+            {
+                case "screenshot":
+                    var image = chosen.Screenshot();
+                    var id = Guid.NewGuid().ToString();
+                    frame = (id, chosen);
+                    image["frameId"] = id;
+                    image["windowId"] = chosen.Id;
+                    return image;
+                case "text":
+                    chosen.Text(inputTarget, Text("text"));
+                    break;
+                case "key":
+                    chosen.Key(inputTarget, Text("key"));
+                    break;
+                default: throw new ArgumentException("Неизвестное действие тестового рабочего стола.");
+            }
+            return new JsonObject { ["queued"] = true };
+        });
     }
 
-    private static string LocalPath(string path)
+    private static Exception StaleWindow() => new InvalidOperationException("Окно приложения ещё не готово или уже закрыто. Проверьте state.");
+    private static string Mode(DesktopTestProcess process) => process.Visible ? "visible" : "background";
+    private static string LocalPath(string value)
     {
-        if (path.Length > 1024 || !Regex.IsMatch(path, @"^[A-Za-z]:[\\/]") || path.AsSpan(2).Contains(':'))
-            throw new ArgumentException("Нужен абсолютный путь на тестовом компьютере.");
-        return Path.GetFullPath(path);
+        if (value.Length > 1024 || value.Length < 3 || !char.IsAsciiLetter(value[0]) ||
+            value[1] != ':' || value[2] is not ('\\' or '/') || value.AsSpan(2).Contains(':'))
+            throw new ArgumentException("Укажите абсолютный локальный путь.");
+        return Path.GetFullPath(value);
     }
 
     private static string Executable(string input)
     {
         var path = LocalPath(input);
         if (!Path.GetExtension(path).Equals(".exe", StringComparison.OrdinalIgnoreCase) || !File.Exists(path))
-            throw new FileNotFoundException("Исполняемый файл .exe не найден на тестовом компьютере.", path);
+            throw new FileNotFoundException("Исполняемый файл .exe не найден.", path);
         return path;
     }
 
-    private static void Clear()
+    public void Dispose()
     {
-        running?.Dispose();
-        running = null;
-        owner = null;
+        app?.Dispose();
+        app = null;
         frame = null;
+        inputTarget = 0;
     }
 
-    private static void Stop()
-    {
-        try
-        {
-            if (running is { HasExited: false } process)
-            {
-                process.Kill(entireProcessTree: true);
-                if (!process.WaitForExit(3000)) throw new TimeoutException("Приложение ещё завершает работу.");
-            }
-        }
-        catch (InvalidOperationException) when (running?.HasExited == true) { }
-        Clear();
-    }
 
-    internal static async Task Close()
-    {
-        await Serial.WaitAsync();
-        try { Stop(); }
-        finally { Serial.Release(); }
-    }
-
-    private static async Task<JsonObject> Measure(Process app, string path, int seconds, CancellationToken token)
+    private static async Task<JsonObject> Measure(int pid, string path, int seconds, CancellationToken token)
     {
         if (seconds is < 2 or > 12) throw new ArgumentOutOfRangeException(nameof(seconds));
         if (string.IsNullOrEmpty(path)) throw new InvalidOperationException("Укажите путь к консольной версии PresentMon на тестовом компьютере.");
         var info = new ProcessStartInfo(Executable(path)) {
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
         };
-        foreach (var arg in new[] { "--process_id", app.Id.ToString(CultureInfo.InvariantCulture), "--timed", seconds.ToString(CultureInfo.InvariantCulture),
+        foreach (var arg in new[] { "--process_id", pid.ToString(CultureInfo.InvariantCulture), "--timed", seconds.ToString(CultureInfo.InvariantCulture),
             "--terminate_after_timed", "--output_stdout", "--no_console_stats" }) info.ArgumentList.Add(arg);
         using var sample = Process.Start(info) ?? throw new InvalidOperationException("Не удалось запустить PresentMon.");
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -162,7 +180,7 @@ internal static class AppTesting
         {
             await sample.WaitForExitAsync(deadline.Token);
             if (sample.ExitCode != 0) throw new InvalidOperationException("PresentMon завершился с ошибкой. " + (await stderr).Trim());
-            return ParseFrames(await stdout, app.Id);
+            return ParseFrames(await stdout, pid);
         }
         finally
         {

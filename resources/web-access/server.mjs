@@ -35,7 +35,6 @@ export async function createWebAccess({ dataDir, rendererDir, backend, remoteBac
   // Keep ordinary desktop/local access working without silently replacing device identities.
   if (!broker) broker = {
     info: () => undefined, deviceFromCookie: () => undefined,
-    testDevices: () => [],
     disconnectAll() {}, disconnectSession() {}, async close() {},
     invoke: async () => { throw new Error(brokerError); },
   };
@@ -274,8 +273,6 @@ export async function createWebAccess({ dataDir, rendererDir, backend, remoteBac
   try { await start(); } catch (failure) { error = failure.message; }
   return {
     status: view,
-    appTestDevices: () => broker.testDevices(),
-    invokeAppTest: (id, args, signal) => broker.invoke(id, "appTest", args, { signal, timeout: 24000 }),
     configure(input) {
       const update = async () => {
         const next = normalizeSettings(input);

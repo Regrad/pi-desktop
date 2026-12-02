@@ -1,68 +1,67 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
-import { hostname, tmpdir } from "node:os";
+import { setTimeout as delay } from "node:timers/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
-import { randomUUID } from "node:crypto";
 import { AppTesting } from "../dist-electron/electron/app-testing.js";
 import { planningToolAllowed } from "../dist-electron/shared/planning.js";
 
-async function fixture(t) {
+async function fixture(t, appRoot) {
   const root = path.resolve(process.platform === "win32" ? "C:/AI_Temp" : tmpdir());
   const dir = await mkdtemp(path.join(root, "pi-app-test-"));
-  t.after(() => {
+  const app = new AppTesting(dir, appRoot ?? dir);
+  t.after(async () => {
+    await app.dispose();
     assert.equal(path.dirname(dir), root);
     assert.match(path.basename(dir), /^pi-app-test-/);
-    return rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true });
   });
-  const host = { id: randomUUID(), name: hostname(), connected: true };
-  const guest = { id: randomUUID(), name: "Separate Runner", connected: true };
-  const calls = [];
-  const transport = {
-    appTestDevices: () => [host, guest],
-    invokeAppTest: async (id, args, signal) => {
-      calls.push({ id, args, signal });
-      return { running: true };
-    },
-  };
-  return { host, guest, calls, transport, app: new AppTesting(dir, async () => transport) };
+  return { app, dir };
 }
 
-test("background app requests stay on the selected separate runner", async t => {
-  const { host, guest, calls, app } = await fixture(t);
-  const owner = randomUUID();
-  const settings = { deviceId: guest.id, vmName: "", presentMonPath: "C:/Tools/PresentMon.exe" };
-  assert.deepEqual((await app.status()).devices, [guest]);
-  await assert.rejects(app.configure({ ...settings, deviceId: host.id }), /отдельный Windows/);
-  await assert.rejects(app.request(owner, { action: "launch" }), /Подключите/);
-  assert.equal(calls.length, 0);
-  await app.configure(settings);
-  await app.request(owner, { action: "launch", executable: "C:/Apps/Test.exe", owner: "spoofed", hostName: "spoofed" });
-  assert.equal(calls.length, 1, "launch has no separate viewer or fallback request");
-  assert.deepEqual(calls[0].args, {
-    action: "launch", executable: "C:/Apps/Test.exe", owner, hostName: hostname(), presentMonPath: settings.presentMonPath,
+test("local app testing defaults to background and persists its optional FPS tool", async t => {
+  const { app, dir } = await fixture(t);
+  assert.deepEqual(await app.request("chat", { action: "status" }), {
+    available: false, defaultMode: "background", fpsConfigured: false,
   });
-  assert.equal(calls[0].id, guest.id);
-  guest.connected = false;
-  await assert.rejects(app.request(owner, { action: "click" }), /Подключите/);
-  assert.equal(calls.length, 1);
+  await assert.rejects(app.request("chat", { action: "launch" }), /отсутствует в этой сборке/);
+  await assert.rejects(app.request("chat", { action: "show" }), /Неизвестное действие/);
+  await assert.rejects(app.configure({ presentMonPath: "PresentMon.exe" }), /абсолютный путь/);
+  const presentMonPath = "C:/Program Files/PresentMon/PresentMon.exe";
+  await app.configure({ presentMonPath });
+  const reopened = new AppTesting(dir, dir);
+  assert.deepEqual(await reopened.status(), { available: false, presentMonPath });
 });
 
-test("Stop cancels in-flight runner requests and Plan mode permits observations", async t => {
-  const { guest, transport, app } = await fixture(t);
-  const owner = randomUUID();
-  await app.configure({ deviceId: guest.id, vmName: "", presentMonPath: "" });
-  let started;
-  const announced = new Promise(resolve => { started = resolve; });
-  transport.invokeAppTest = (_id, _args, signal) => new Promise((_resolve, reject) => {
-    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
-    started();
-  });
-  const work = app.request(owner, { action: "fps" });
-  await announced;
-  app.cancel(owner);
-  await assert.rejects(work, { name: "AbortError" });
+test("Plan mode permits observations and rejects desktop actions", () => {
+  assert.equal(planningToolAllowed("desktop_app", { action: "status" }), true);
   assert.equal(planningToolAllowed("desktop_app", { action: "screenshot" }), true);
-  assert.equal(planningToolAllowed("desktop_app", { action: "launch" }), false);
-  assert.equal(planningToolAllowed("desktop_app", { action: "show" }), false);
+  assert.equal(planningToolAllowed("desktop_app", { action: "launch", mode: "visible" }), false);
+  assert.equal(planningToolAllowed("desktop_app", { action: "click" }), false);
+});
+
+const appRoot = process.env.PI_APP_TEST_APP_ROOT;
+const executable = process.env.PI_PRIVATE_FIXTURE;
+test("the packaged Windows helper scopes windows and frames to the chat", {
+  skip: process.platform !== "win32" || !appRoot || !executable,
+}, async t => {
+  const { app } = await fixture(t, appRoot);
+  const launch = await app.request("chat", { action: "launch", executable });
+  assert.equal(launch.mode, "background");
+  assert.equal(launch.running, true);
+  assert.deepEqual(await app.request("another chat", { action: "state" }), { running: false, windows: [] });
+  let window;
+  for (let attempt = 0; attempt < 40 && !window; attempt++) {
+    const state = await app.request("chat", { action: "state" });
+    window = state.windows.find(item => item.title.startsWith("PiDesktopTest-"));
+    if (!window) await delay(80);
+  }
+  assert.ok(window);
+  const frame = await app.request("chat", { action: "screenshot", windowId: window.id });
+  assert.equal(frame.mimeType, "image/png");
+  assert.ok(frame.frameId);
+  await assert.rejects(app.request("chat", { action: "click", frameId: "old", x: 1, y: 1 }), /frameId/);
+  await app.disposeConversation("chat");
+  assert.deepEqual(await app.request("chat", { action: "state" }), { running: false, windows: [] });
 });

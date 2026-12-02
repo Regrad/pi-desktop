@@ -5,8 +5,6 @@ export interface WebBackend {
   media(kind: string, filename: string, method: string, range?: string): Promise<Response>;
 }
 export interface WebAccessService {
-  appTestDevices(): import("../../shared/app-testing.js").AppTestDevice[];
-  invokeAppTest(id: string, args: Record<string, unknown>, signal: AbortSignal): Promise<unknown>;
   status(): WebAccessStatus;
   configure(input: WebAccessSettings): Promise<WebAccessStatus>;
   publish(channel: string, payload: unknown, deviceId?: string): void;

@@ -45,9 +45,6 @@ export async function createDeviceBroker({ dataDir, onDisconnect = () => {} }) {
   };
   return {
     cookieFor, deviceFromCookie,
-    testDevices() {
-      return Object.entries(registry.devices).map(([id, device]) => ({ id, name: device.name, connected: byDevice.has(id) }));
-    },
     info(id) { const value = registry.devices[id]; return value ? { id, name: value.name, cwd: value.cwd, drives: value.drives ?? [path.win32.parse(value.cwd).root], connected: byDevice.has(id) } : undefined; },
     pair(sessionId) {
       if (pairs.size >= 100) throw new Error("Слишком много ожидающих подключений");

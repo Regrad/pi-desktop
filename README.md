@@ -66,11 +66,9 @@ Archiving a chat keeps its files. Deleting it moves its own folder to the Window
 
 ## Background app testing
 
-Pair Pi Desktop Agent on a separate Windows PC or inside a Windows VM using the **Windows helper connection** in that section. Keep the guest signed in with the helper connected. In the desktop app, open **Settings → Background app testing**, refresh the list and select that computer. The test binary and its dependencies must be available on the test computer.
+Ask Pi to test a local Windows application using its absolute `.exe` path. Pi starts it on a private Windows desktop by default. Ask for a visible launch to open a new instance on your regular desktop.
 
-Ask Pi to test an application using its absolute `.exe` path on the test computer. Pi can start the app, capture its window, send clicks and keyboard input, and stop the process it started. The runner serves one app test at a time.
-
-For a local Hyper-V runner, enter the VM name to let Pi show the running session on request. For FPS, enter the path to the standalone PresentMon console executable on the runner. Results report the app’s presentation rate in that Windows environment. A VM needs suitable graphics support for the app being tested.
+Pi can capture windows that support drawing into a bitmap and send clicks and keystrokes to compatible controls. Some GPU-rendered windows and games that read raw input need their own test interface. To measure frame presentation rates, set the path to the standalone PresentMon console executable in **Settings → Background app testing**.
 
 ## Extensions
 

@@ -42,7 +42,7 @@ function toolNamespace(tool, source) {
   const groups = [
     ["skills", "Skills", "Discover, validate and manage reusable task skills."],
     ["browser", "Browser", "Browser tabs, navigation, screenshots and page interaction."],
-    ["app-testing", "DesktopTesting", "Background testing of Windows apps and games on a separate runner."],
+    ["app-testing", "DesktopTesting", "Local background testing of Windows apps and games on a private Windows desktop."],
     ["comfy", "ComfyUI", "Local image, music, voice and 3D generation and editing."],
     ["pi-lens", "CodeAnalysis", "LSP, diagnostics, code navigation, linting and refactoring."],
     ["mcp", "MCP", "MCP server discovery, configuration and tools, including computer control."],
