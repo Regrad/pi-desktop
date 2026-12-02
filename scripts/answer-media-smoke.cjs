@@ -163,8 +163,10 @@ app.whenReady().then(async () => {
     const finalInspection = { role: "assistant", content: [laterThinking], timestamp: 11 };
     send({ type: "message_start", message: finalInspection });
     await waitFor("Array.from(document.querySelectorAll('.thinking-block')).map(block => block.textContent).join('|').includes('Checking the comparison')");
+    send({ type: "message_update", assistantMessageEvent: { type: "text_start", contentIndex: 1 } });
+    send({ type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 1, delta: "Inspection finished" } });
+    await waitFor("document.body.textContent.includes('Inspection finished') && !document.querySelector('.thinking-block')");
     sendInspection({ ...finalInspection, content: [laterThinking, { type: "text", text: "Inspection finished" }], stopReason: "stop" });
-    await waitFor("document.body.textContent.includes('Inspection finished') && document.querySelector('.thinking-block')");
     send({ type: "agent_settled", state: { ...state, isStreaming: false } });
     await waitFor("document.body.textContent.includes('Inspection finished') && document.querySelectorAll('.assistant-published-media img').length === 2");
     await waitFor("!document.querySelector('.thinking-block')");

@@ -6130,7 +6130,7 @@ export default function App() {
       const showFold = !hasVisibleResult || calls > 0 || thinking ||
         items.some(item => item.kind !== "message" || item.message.role === "custom");
       if (!showFold) return null;
-      const activeThinking = thinking && working && !readingHistory && items[0].sourceIndex >= currentTurnStart;
+      const activeThinking = !answer && thinking && working && !readingHistory && items[0].sourceIndex >= currentTurnStart;
       const expanded = processFoldOverrides.get(key) ?? activeThinking;
       const label = thinking && calls ? t("Размышления и инструменты")
         : thinking ? t("Размышления") : calls ? t("Инструменты") : t("Ход работы");
