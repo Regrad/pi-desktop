@@ -217,8 +217,8 @@ type TranscriptTimelineItem =
     };
 
 /**
- * Each visible assistant text closes the preceding process fold. Later
- * thinking and tools start a new group below it, never absorbing earlier text.
+ * Each visible assistant text ends the preceding process group. Later
+ * thinking and tools start a new group below it.
  * Content fragments retain their original order, including while streaming.
  */
 type TranscriptDisplayItem =
@@ -6022,17 +6022,9 @@ export default function App() {
     setHistoryPosition(typeof known === "number" ? known : (historyPage?.total ?? 0) + item.sourceIndex);
   }, [historyPage?.total]);
   const currentTurnStart = displayMessages.reduce((last, message, index) => message.role === "user" ? index : last, -1);
-  const [expandedProcessFolds, setExpandedProcessFolds] = useState<Set<string>>(
-    () => new Set(),
+  const [processFoldOverrides, setProcessFoldOverrides] = useState<ReadonlyMap<string, boolean>>(
+    () => new Map(),
   );
-  const toggleProcessFold = useCallback((key: string) => {
-    setExpandedProcessFolds((current) => {
-      const next = new Set(current);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
-  }, []);
   const displayItemKey = (display: TranscriptDisplayItem): string =>
     display.display === "single"
       ? transcriptItemKey(display.item, 0)
@@ -6136,7 +6128,8 @@ export default function App() {
       const showFold = !hasVisibleResult || calls > 0 || thinking ||
         items.some(item => item.kind !== "message" || item.message.role === "custom");
       if (!showFold) return null;
-      const expanded = expandedProcessFolds.has(key);
+      const activeThinking = thinking && working && !readingHistory && items[0].sourceIndex >= currentTurnStart;
+      const expanded = processFoldOverrides.get(key) ?? activeThinking;
       const label = thinking && calls ? t("Размышления и инструменты")
         : thinking ? t("Размышления") : calls ? t("Инструменты") : t("Ход работы");
       const summary = [label];
@@ -6147,7 +6140,7 @@ export default function App() {
           type="button"
           className={`process-fold-head ${expanded ? "open" : ""}`}
           aria-expanded={expanded}
-          onClick={() => toggleProcessFold(key)}
+          onClick={() => setProcessFoldOverrides(current => new Map(current).set(key, !expanded))}
         >
           <ChevronRight size={14} />
           <span>{summary.join(" · ")}</span>
@@ -6163,21 +6156,13 @@ export default function App() {
     };
     return (
       <div className="process-fold">
-        {sections.map((section, index) => {
+        {sections.map(section => {
           if (section.kind === "images") return <ViewedImages key={`images:${section.id}`} images={section.images} />;
           if (section.kind === "search") return <WebSearchActivity key={`search:${section.calls[0].id}`} calls={section.calls.map(tool => ({
             ...tool, args: parsedToolArguments(tool.args), output: tool.result === undefined ? "" : toolOutputText(tool.result),
           }))} />;
-          const tail = section.items.at(-1);
-          const liveThinking = hasVisibleResult && index === sections.length - 1 && !answer && hasStreamingThinking &&
-            tail?.kind === "message" && tail.message.role === "assistant" &&
-            (tail.sourceMessage ?? tail.message) === streamingMessage &&
-            !toolCallParts(tail.message).length;
           const key = hasVisibleResult ? `work:${transcriptItemKey(section.items[0], 0)}` : display.key;
-          return <Fragment key={key}>
-            {renderWork(liveThinking ? section.items.slice(0, -1) : section.items, key)}
-            {liveThinking && tail && renderTranscriptItem(tail)}
-          </Fragment>;
+          return <Fragment key={key}>{renderWork(section.items, key)}</Fragment>;
         })}
         {answer && renderTranscriptItem(answer, undefined, published.parts)}
       </div>
