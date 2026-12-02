@@ -13,8 +13,8 @@ const languageNames: Record<string, string> = {
 };
 
 const wrapSetting = "pi-desktop.code-wrap";
-let wrapCode = false;
-try { wrapCode = localStorage.getItem(wrapSetting) === "1"; } catch { /* Storage is optional. */ }
+let wrapCode = true;
+try { wrapCode = localStorage.getItem(wrapSetting) !== "0"; } catch { /* Storage is optional. */ }
 const wrapListeners = new Set<() => void>();
 const subscribeWrap = (listener: () => void) => {
   wrapListeners.add(listener);
