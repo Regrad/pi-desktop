@@ -110,7 +110,7 @@ npm run dev
 | `npm run engine:verify` | Check the bundled Pi source and assets |
 | `npm run engine:sync -- --ref vX.Y.Z` | Import an upstream Pi release for integration and testing |
 
-Packaging writes the executable to `release/Pi Desktop/app/Pi Desktop.exe`. A full package also builds the Windows client helper and requires .NET SDK 10, Visual C++ build tools, and the Windows SDK.
+Packaging writes the executable to `release/Pi Desktop/app/Pi Desktop.exe`. A full package also builds the Windows helper for background app testing and requires .NET SDK 10, Visual C++ build tools, and the Windows SDK.
 
 Pi's source lives in `vendor/pi/`. Desktop integration stays in `resources/pi-engine/` and the app's extensions to keep upstream updates separate from app changes. The engine runs in a worker process managed by Pi Desktop. See the [integration notes](docs/PI_EMBEDDED_ENGINE_PLAN.md) for the update process.
 
