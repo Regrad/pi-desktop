@@ -50,8 +50,6 @@ export function registerBackgroundPreviews(
     if (!preview) return;
     return {
       name: preview.name,
-      close: t("Закрыть просмотр"),
-      live: t("Кадры обновляются"),
       waiting: t("Ожидаем окно приложения…"),
       unavailable: t("Приложение не отдаёт кадр"),
       ended: t("Фоновый запуск завершён"),
@@ -61,5 +59,4 @@ export function registerBackgroundPreviews(
     const preview = previews.get(event.sender);
     if (preview?.window.isVisible() && !preview.window.isMinimized()) return appTesting.previewBackgroundRun(preview.id);
   });
-  ipcMain.on("desktop:close-background-preview", event => { previews.get(event.sender)?.window.close(); });
 }

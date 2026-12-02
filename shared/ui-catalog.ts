@@ -673,7 +673,6 @@ export const englishUi: Readonly<Record<string, string>> = {
   "Фоновые приложения": "Background apps",
   "Показать окно": "Show window",
   "Просмотр скрытого окна": "Hidden window preview",
-  "Кадры обновляются": "Updating frames",
   "Ожидаем окно приложения…": "Waiting for the app window…",
   "Приложение не отдаёт кадр": "The app did not provide a frame",
   "Фоновый запуск завершён": "The background app has exited",
