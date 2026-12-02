@@ -5,7 +5,6 @@ import { existsSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, writeFile, readdir, rm, symlink } from "node:fs/promises";
 import { registerHooks, stripTypeScriptTypes } from "node:module";
 import { portableBinaryDirectory } from "./portable-layout.mjs";
-import { collectMediaGrants } from "../resources/web-access/media-grants.mjs";
 registerHooks({ resolve(specifier, context, next) {
   if (specifier.startsWith(".") && specifier.endsWith(".js") && context.parentURL) {
     const file = new URL(specifier.replace(/\.js$/, ".ts"), context.parentURL);
@@ -109,12 +108,6 @@ test("a chat folder junction cannot expose foreign files through media routes", 
   await mkdir(path.join(outside, "music-generation"), { recursive: true }); await writeFile(path.join(outside, "music-generation", "secret.flac"), "secret"); await mkdir(chats);
   try { await symlink(outside, path.join(chats, "chat-a"), "junction"); } catch (error) { if (error.code === "EPERM") return t.skip("symlinks unavailable"); throw error; }
   await assert.rejects(generatedFile(data, "music", "chat-a/music-generation/secret.flac"), /вне data/);
-});
-
-test("remote media grants include only explicit owned-file addresses, not text or other paths", () => {
-  const grants = new Set(), data = path.resolve("C:/Pi/data"), file = path.join(data, "chats", "chat-a", "music-generation", "song.flac");
-  collectMediaGrants({ files: [file], text: path.join(data, "chats", "chat-b", "music-generation", "secret.flac") }, data, grants);
-  assert.deepEqual([...grants], ["music/chat-a/music-generation/song.flac"]);
 });
 
 test("deleting a project chat trashes its complete own folder, never the external project", async t => {

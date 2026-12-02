@@ -25,7 +25,6 @@ function GeneratedAsset({ part }: { part: Record<string, unknown> }) {
     {filename && <div className="generated-asset-file" style={{ justifyContent: "flex-end" }}>{!reference && window.piDesktop.webClient && typeof part.data === "string"
       ? <a href={`data:${String(part.mimeType)};base64,${part.data}`} download={filename}>{t("Скачать")}</a>
       : <button onClick={() => void ((part.originalPath || !reference) && typeof part.path === "string" && !window.piDesktop.webClient ? window.piDesktop.showItemInFolder(part.path) : window.piDesktop.showGeneratedFile(kind, reference ?? filename)).catch(() => setError(t("Файл не найден в папке данных Pi Desktop.")))}>{window.piDesktop.webClient ? t("Скачать") : t("Показать в проводнике")}</button>}</div>}
-    {reference && window.piDesktop.webMode === "remote" && <button onClick={() => void window.piDesktop.showGeneratedOnClient!(kind, reference).catch(error => setError(String(error)))}>{t("Показать в проводнике этого ПК")}</button>}
     {error && <small role="status">{error}</small>}
   </div>;
 }

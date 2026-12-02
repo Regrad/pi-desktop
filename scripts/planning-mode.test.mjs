@@ -440,7 +440,7 @@ registerHooks({resolve(s,c,n){return n(s.endsWith("desktop-tool-routing.js")?${J
   const events = [], hostRequests = []; let settled;
   const rpc = new PiRpcProcess({ executablePath: process.execPath, enginePath: path.resolve("resources/pi-engine/worker.mjs"),
     cwd: folder, agentDir, sessionsDir: path.join(folder, "sessions"), sessionId: "chat", appRoot: process.cwd(), provider: "planning-test", model: "test", goalStatePath: stateFile,
-    remoteEnvironment: { NODE_OPTIONS: `--import=${new URL(`file:///${overlay.replaceAll("\\", "/")}`).href}` }, planningExtensionPath: path.resolve("electron/planning-extension.ts"),
+    environment: { NODE_OPTIONS: `--import=${new URL(`file:///${overlay.replaceAll("\\", "/")}`).href}` }, planningExtensionPath: path.resolve("electron/planning-extension.ts"),
     goalExtensionPath: path.resolve("electron/goal-extension.ts"), planExtensionPath: path.resolve("electron/plan-extension.ts"), notebookExtensionPath: path.resolve("electron/notebook-extension.ts"), browserExtensionPath: path.resolve("electron/browser-extension.ts"),
     mcpEntryPath: "unused", mcpDirectTools: [], onEvent(event) { events.push(event); if (event.type === "agent_settled") settled?.(); }, onExtensionUi() {}, onExit() {},
     async onGoalRequest(request) { hostRequests.push(request.action); assert.equal(request.action, "update_implementation_plan");

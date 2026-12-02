@@ -10,28 +10,23 @@ import { planningToolAllowed } from "../dist-electron/shared/planning.js";
 async function fixture(t, appRoot, onBackgroundRunsChanged) {
   const root = path.resolve(process.platform === "win32" ? "C:/AI_Temp" : tmpdir());
   const dir = await mkdtemp(path.join(root, "pi-app-test-"));
-  const app = new AppTesting(dir, appRoot ?? dir, onBackgroundRunsChanged);
+  const app = new AppTesting(appRoot ?? dir, onBackgroundRunsChanged);
   t.after(async () => {
     await app.dispose();
     assert.equal(path.dirname(dir), root);
     assert.match(path.basename(dir), /^pi-app-test-/);
     await rm(dir, { recursive: true, force: true });
   });
-  return { app, dir };
+  return app;
 }
 
-test("local app testing defaults to background and persists its optional FPS tool", async t => {
-  const { app, dir } = await fixture(t);
+test("local app testing defaults to background and rejects unsupported actions", async t => {
+  const app = await fixture(t);
   assert.deepEqual(await app.request("chat", { action: "status" }), {
-    available: false, defaultMode: "background", fpsConfigured: false,
+    available: false, defaultMode: "background",
   });
   await assert.rejects(app.request("chat", { action: "launch" }), /отсутствует в этой сборке/);
-  await assert.rejects(app.request("chat", { action: "show" }), /Неизвестное действие/);
-  await assert.rejects(app.configure({ presentMonPath: "PresentMon.exe" }), /абсолютный путь/);
-  const presentMonPath = "C:/Program Files/PresentMon/PresentMon.exe";
-  await app.configure({ presentMonPath });
-  const reopened = new AppTesting(dir, dir);
-  assert.deepEqual(await reopened.status(), { available: false, presentMonPath });
+  await assert.rejects(app.request("chat", { action: "fps" }), /Неизвестное действие/);
 });
 
 test("Plan mode permits observations and rejects desktop actions", () => {
@@ -47,7 +42,7 @@ test("the packaged Windows helper scopes windows and frames to the chat", {
   skip: process.platform !== "win32" || !appRoot || !executable,
 }, async t => {
   const updates = [];
-  const { app } = await fixture(t, appRoot, runs => updates.push(runs.map(run => run.id)));
+  const app = await fixture(t, appRoot, runs => updates.push(runs.map(run => run.id)));
   const launch = await app.request("chat", { action: "launch", executable });
   assert.equal(launch.mode, "background");
   assert.equal(launch.running, true);

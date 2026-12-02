@@ -167,7 +167,6 @@ export class DataStore {
     private readonly appRoot: string,
     private readonly runtimeExecutable: string,
     private readonly sharedDataDir?: string,
-    private readonly remoteRoots?: string[],
   ) {
     this.dataDir = dataDir;
     this.agentDir = path.join(sharedDataDir ?? dataDir, "agent");
@@ -1328,22 +1327,15 @@ export class DataStore {
    * Перенос корня проекта в новую папку. Корни, лежавшие внутри старой папки,
    * переезжают следом по относительному пути; посторонние корни остаются как есть.
    */
-  /**
-   * `verified` = существование папки уже проверил тот, кто ей владеет:
-   * в удалённом режиме папка лежит на клиентском компьютере, а не здесь.
-   */
   async moveProjectRoot(
     projectId: string,
     fromPath: string,
     toDirectory: string,
-    verified = false,
   ): Promise<ProjectRecord> {
     const project = this.getProject(projectId);
     const target = path.resolve(toDirectory);
-    if (!verified) {
-      const targetInfo = await stat(target).catch(() => undefined);
-      if (!targetInfo?.isDirectory()) throw new Error("Указанной папки не существует");
-    }
+    const targetInfo = await stat(target).catch(() => undefined);
+    if (!targetInfo?.isDirectory()) throw new Error("Указанной папки не существует");
     const roots = uniquePaths([project.path, ...project.paths]);
     const source = roots.find((root) => pathsEqual(root, fromPath));
     if (!source) throw new Error("Эта папка не входит в проект");
@@ -1471,7 +1463,7 @@ export class DataStore {
     if (conversation.worktree && !this.sharedDataDir) return [conversation.worktree.path];
     if (conversation.projectId)
       return [...this.getProject(conversation.projectId).paths];
-    if (this.sharedDataDir) return this.remoteRoots?.length ? [...this.remoteRoots] : ["C:\\"];
+    if (this.sharedDataDir) return ["C:\\"];
     return [await this.getConversationWorkingDirectory(conversation)];
   }
 

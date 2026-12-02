@@ -1,11 +1,3 @@
-export interface AppTestSettings {
-  presentMonPath: string;
-}
-
-export interface AppTestStatus extends AppTestSettings {
-  available: boolean;
-}
-
 export interface BackgroundAppProcess {
   pid: number;
   name: string | null;

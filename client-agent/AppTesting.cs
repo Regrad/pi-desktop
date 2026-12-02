@@ -1,6 +1,4 @@
 using System.ComponentModel;
-using System.Diagnostics;
-using System.Globalization;
 using System.Text;
 using System.Text.Json.Nodes;
 
@@ -53,9 +51,9 @@ internal sealed class AppTesting : IDisposable
                 cancellation = new CancellationTokenSource();
                 Volatile.Write(ref activeId, id);
                 var token = cancellation.Token;
-                pending = Task.Run(async () => {
+                pending = Task.Run(() => {
                     var response = new JsonObject { ["id"] = id };
-                    try { response["result"] = await session.Execute(request["args"]!.AsObject(), token); }
+                    try { response["result"] = session.Execute(request["args"]!.AsObject(), token); }
                     catch (Exception error) { response["error"] = error.Message; }
                     Volatile.Write(ref activeId, null);
                     output.WriteLine(response.ToJsonString());
@@ -129,7 +127,7 @@ internal sealed class AppTesting : IDisposable
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
     }
 
-    private async Task<JsonObject> Execute(JsonObject args, CancellationToken token)
+    private JsonObject Execute(JsonObject args, CancellationToken token)
     {
         string Text(string name) => args[name]?.GetValue<string>() ?? "";
         var action = Text("action");
@@ -159,15 +157,6 @@ internal sealed class AppTesting : IDisposable
 
         var current = app ?? throw new InvalidOperationException("Сначала запустите приложение в этом чате.");
         var selected = Text("windowId");
-        if (action == "fps")
-        {
-            var pid = current.OnDesktop(desktop => {
-                var windows = DesktopTestWindow.List(current, desktop);
-                return selected.Length == 0 ? windows.FirstOrDefault()?.Pid ?? current.Pid
-                    : windows.FirstOrDefault(window => window.Id == selected)?.Pid ?? throw StaleWindow();
-            });
-            return await Measure(pid, Text("presentMonPath"), args["seconds"]?.GetValue<int>() ?? 5, token);
-        }
         return current.OnDesktop(desktop =>
         {
             var windows = DesktopTestWindow.List(current, desktop);
@@ -240,58 +229,5 @@ internal sealed class AppTesting : IDisposable
         }
         frame = null;
         inputTarget = 0;
-    }
-
-
-    private static async Task<JsonObject> Measure(int pid, string path, int seconds, CancellationToken token)
-    {
-        if (seconds is < 2 or > 12) throw new ArgumentOutOfRangeException(nameof(seconds));
-        if (string.IsNullOrEmpty(path)) throw new InvalidOperationException("Укажите путь к консольной версии PresentMon на тестовом компьютере.");
-        var info = new ProcessStartInfo(Executable(path)) {
-            UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
-        };
-        foreach (var arg in new[] { "--process_id", pid.ToString(CultureInfo.InvariantCulture), "--timed", seconds.ToString(CultureInfo.InvariantCulture),
-            "--terminate_after_timed", "--output_stdout", "--no_console_stats" }) info.ArgumentList.Add(arg);
-        using var sample = Process.Start(info) ?? throw new InvalidOperationException("Не удалось запустить PresentMon.");
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-        deadline.CancelAfter(TimeSpan.FromSeconds(seconds + 8));
-        var stdout = sample.StandardOutput.ReadToEndAsync(deadline.Token);
-        var stderr = sample.StandardError.ReadToEndAsync(deadline.Token);
-        try
-        {
-            await sample.WaitForExitAsync(deadline.Token);
-            if (sample.ExitCode != 0) throw new InvalidOperationException("PresentMon завершился с ошибкой. " + (await stderr).Trim());
-            return ParseFrames(await stdout, pid);
-        }
-        finally
-        {
-            if (!sample.HasExited) sample.Kill(entireProcessTree: true);
-            try { await Task.WhenAll(stdout, stderr); } catch (OperationCanceledException) { }
-        }
-    }
-
-    internal static JsonObject ParseFrames(string csv, int processId)
-    {
-        using var reader = new Microsoft.VisualBasic.FileIO.TextFieldParser(new StringReader(csv));
-        reader.SetDelimiters(",");
-        var header = reader.ReadFields() ?? [];
-        int pidColumn = Array.IndexOf(header, "ProcessID"), swapColumn = Array.IndexOf(header, "SwapChainAddress"),
-            frameColumn = Array.IndexOf(header, "MsBetweenPresents");
-        if (pidColumn < 0 || swapColumn < 0 || frameColumn < 0) throw new InvalidOperationException("PresentMon не вернул данные о кадрах.");
-        var groups = new Dictionary<string, List<double>>();
-        while (!reader.EndOfData)
-        {
-            var fields = reader.ReadFields()!;
-            if (fields.Length != header.Length || !int.TryParse(fields[pidColumn], out var pid) || pid != processId ||
-                !double.TryParse(fields[frameColumn], NumberStyles.Float, CultureInfo.InvariantCulture, out var time) ||
-                !double.IsFinite(time) || time <= 0) continue;
-            if (!groups.TryGetValue(fields[swapColumn], out var list)) groups[fields[swapColumn]] = list = [];
-            list.Add(time);
-        }
-        var frames = groups.Values.OrderByDescending(list => list.Count).FirstOrDefault();
-        if (frames is null || frames.Count < 2) throw new InvalidOperationException("Приложение не передало достаточно кадров для замера FPS.");
-        frames.Sort();
-        return new JsonObject { ["metric"] = "presented", ["frames"] = frames.Count, ["swapChains"] = groups.Count,
-            ["fps"] = Math.Round(1000 / frames.Average(), 2), ["p95FrameMs"] = Math.Round(frames[(int)Math.Ceiling(frames.Count * .95) - 1], 2) };
     }
 }

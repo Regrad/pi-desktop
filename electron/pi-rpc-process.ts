@@ -36,7 +36,7 @@ export interface PiRpcProcessOptions {
   goalStatePath?: string;
   appRoot?: string;
   isolatedExtensions?: string[];
-  remoteEnvironment?: Record<string, string>;
+  environment?: Record<string, string>;
   mcpEntryPath: string;
   mcpDirectTools: string[];
   onEvent: (event: JsonObject) => void;
@@ -91,7 +91,7 @@ export class PiRpcProcess {
         PI_DESKTOP_EXECUTABLE: this.options.executablePath,
         PI_DESKTOP_MCP_ENTRY: this.options.mcpEntryPath,
         NO_UPDATE_NOTIFIER: "1",
-        ...this.options.remoteEnvironment,
+        ...this.options.environment,
         PI_DESKTOP_ENGINE_OPTIONS: JSON.stringify(engineOptions),
         PI_DESKTOP_CONVERSATION_ID: this.options.sessionId,
         PI_DESKTOP_SKILLS_PROJECT: this.options.skillsProject ? "1" : "0",

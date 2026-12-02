@@ -175,7 +175,6 @@ export class PiManager {
       conversation: ConversationRecord,
     ) => void,
     private readonly onPublishedEvent?: (channel: string, payload: unknown) => void,
-    private readonly remoteRuntime?: (conversation: ConversationRecord) => Promise<{ extensions: string[]; environment: Record<string, string> }>,
     private readonly browserRequest?: (conversationId: string, params: JsonObject) => Promise<unknown>,
     private readonly cancelBrowserRequests?: (conversationId: string) => void,
     private readonly appTestingRequest?: (conversationId: string, params: JsonObject) => Promise<unknown>,
@@ -215,7 +214,6 @@ export class PiManager {
   }
 
   private assertLocalWorkspace(): void {
-    if (this.remoteRuntime) throw new Error("Эта операция доступна на компьютере с проектом.");
   }
 
   async getWorktreeOptions(projectId: string) {
@@ -385,10 +383,9 @@ export class PiManager {
     projectId: string,
     fromPath: string,
     toDirectory: string,
-    verified = false,
   ): Promise<ProjectRecord> {
     const previousRoots = this.projectRoots(projectId);
-    const project = await this.store.moveProjectRoot(projectId, fromPath, toDirectory, verified);
+    const project = await this.store.moveProjectRoot(projectId, fromPath, toDirectory);
     await this.forgetProjectCaches(projectId, previousRoots);
     return project;
   }
@@ -557,7 +554,6 @@ export class PiManager {
     }
     if (!runtime.diffTracker) {
       runtime.diffTracker = RunDiffTracker.start(workspacePaths, {
-        virtualFilesystem: Boolean(this.remoteRuntime),
         onLiveChange: () => this.queueLiveDiffRefresh(conversationId, runtime),
       });
       startedDiffTracker = true;
@@ -1104,7 +1100,6 @@ export class PiManager {
 
   async manageSkills(conversationId: string, command: SkillsCommand) {
     const conversation = this.store.getConversation(conversationId);
-    if (this.remoteRuntime) throw new Error("Управление навыками удалённого исполнителя пока недоступно.");
     const cwd = await this.store.getConversationWorkingDirectory(conversation);
     let skills = this.skillStores.get(cwd);
     if (!skills) {
@@ -1803,9 +1798,8 @@ export class PiManager {
       ? this.store.getProject(conversation.projectId)
       : undefined;
     // Запуск в несуществующей папке дал бы лишь непонятную ошибку движка.
-    // В удалённом режиме рабочая папка находится на клиентском компьютере.
     if (conversation.worktree && !existsSync(cwd)) throw new Error("Рабочая копия этого чата отсутствует.");
-    if (project && !conversation.worktree && !this.remoteRuntime) await this.store.assertProjectAvailable(project.id);
+    if (project && !conversation.worktree) await this.store.assertProjectAvailable(project.id);
     const appendSystemPrompt =
       project && !conversation.worktree && project.paths.length > 1
         ? [
@@ -1818,8 +1812,6 @@ export class PiManager {
     assertCurrentStartup();
 
     const enginePath = this.store.getEngineEntryPath();
-    const remote = await this.remoteRuntime?.(conversation);
-    assertCurrentStartup();
     let record!: RuntimeRecord;
     const rpc = new PiRpcProcess({
       executablePath: process.execPath,
@@ -1832,7 +1824,7 @@ export class PiManager {
       provider: conversation.provider,
       model: conversation.model,
       thinkingLevel: conversation.thinkingLevel,
-      appendSystemPrompt: remote ? path.join(this.store.agentDir, "APPEND_SYSTEM.md") : appendSystemPrompt,
+      appendSystemPrompt,
       builtinPromptDisabled: this.store.getBuiltinPromptDisabled(),
       goalExtensionPath: fileURLToPath(
         new URL("./goal-extension.js", import.meta.url),
@@ -1841,18 +1833,16 @@ export class PiManager {
       planExtensionPath: fileURLToPath(new URL("./plan-extension.js", import.meta.url)),
       planningExtensionPath: fileURLToPath(new URL("./planning-extension.js", import.meta.url)),
       notebookExtensionPath: fileURLToPath(new URL("./notebook-extension.js", import.meta.url)),
-      skillsExtensionPath: !remote ? fileURLToPath(new URL("./skills-extension.js", import.meta.url)) : undefined,
+      skillsExtensionPath: fileURLToPath(new URL("./skills-extension.js", import.meta.url)),
       skillsProject: Boolean(project),
-      browserExtensionPath: !remote && this.browserRequest ? fileURLToPath(new URL("./browser-extension.js", import.meta.url)) : undefined,
-      appTestingExtensionPath: !remote && this.appTestingRequest ? fileURLToPath(new URL("./app-testing-extension.js", import.meta.url)) : undefined,
+      browserExtensionPath: this.browserRequest ? fileURLToPath(new URL("./browser-extension.js", import.meta.url)) : undefined,
+      appTestingExtensionPath: this.appTestingRequest ? fileURLToPath(new URL("./app-testing-extension.js", import.meta.url)) : undefined,
       imageBudgetExtensionPath: fileURLToPath(new URL("./image-budget-extension.js", import.meta.url)),
       onGoalRequest: request => {
         if (this.runtimes.get(conversation.id) !== record) throw new Error("Процесс чата уже остановлен.");
         return this.handleGoalRequest(conversation.id, request);
       },
       appRoot: app.getAppPath(),
-      isolatedExtensions: remote?.extensions,
-      remoteEnvironment: remote?.environment,
       mcpEntryPath: path.join(
         app.getAppPath(),
         "node_modules",
@@ -1861,7 +1851,7 @@ export class PiManager {
         "dist",
         "server.js",
       ),
-      mcpDirectTools: remote ? [] : await this.store.getMcpDirectToolSelectors(),
+      mcpDirectTools: await this.store.getMcpDirectToolSelectors(),
       onEvent: (event) => {
         record.eventQueue = record.eventQueue
           .then(() => {

@@ -563,7 +563,7 @@ export async function runRpcMode(runtimeHost) {
                     ? `${leaf.id}::0` : undefined;
                 desktopEvent = { ...desktopEvent, desktopMessageId: messageSync.id(event.message, sourceKey) };
             }
-            if (process.env.PI_DESKTOP_REMOTE !== "1" && event.type === "tool_execution_start" &&
+            if (event.type === "tool_execution_start" &&
                 (event.toolName === "write" || event.toolName === "edit") &&
                 typeof event.toolCallId === "string" &&
                 typeof event.args?.path === "string" &&
@@ -574,10 +574,7 @@ export async function runRpcMode(runtimeHost) {
                     before: captureModelFile(targetPath),
                 });
             }
-            else if (process.env.PI_DESKTOP_REMOTE === "1" && event.type === "tool_execution_end" && !event.isError && event.result?.details?.desktopFileMutation) {
-                desktopEvent = { ...desktopEvent, desktopFileMutation: event.result.details.desktopFileMutation };
-            }
-            else if (process.env.PI_DESKTOP_REMOTE !== "1" && event.type === "tool_execution_end" &&
+            else if (event.type === "tool_execution_end" &&
                 (event.toolName === "write" || event.toolName === "edit") &&
                 typeof event.toolCallId === "string") {
                 const pending = pendingModelFileMutations.get(event.toolCallId);

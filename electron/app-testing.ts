@@ -1,16 +1,14 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { createInterface } from "node:readline";
-import { atomicStateWrite } from "./atomic-state.js";
-import type { AppTestSettings, AppTestStatus, BackgroundAppPreview, BackgroundAppProcess, BackgroundAppRun } from "../shared/app-testing.js";
+import type { BackgroundAppPreview, BackgroundAppProcess, BackgroundAppRun } from "../shared/app-testing.js";
 
 type Params = Record<string, unknown>;
 type Pending = { id: string; resolve(value: unknown): void; reject(error: Error): void; timer: NodeJS.Timeout };
 type ProcessInventory = { type: "processes"; running: boolean; processes: BackgroundAppProcess[] };
-const actions = new Set(["status", "launch", "state", "screenshot", "click", "move", "scroll", "key", "text", "stop", "fps"]);
+const actions = new Set(["status", "launch", "state", "screenshot", "click", "move", "scroll", "key", "text", "stop"]);
 
 class DesktopTestWorker {
   readonly id = randomUUID();
@@ -119,31 +117,12 @@ class DesktopTestWorker {
 }
 
 export class AppTesting {
-  private readonly file: string;
   private readonly executable: string;
   private readonly workers = new Map<string, DesktopTestWorker>();
 
-  constructor(dataDir: string, appRoot: string, private readonly onBackgroundRunsChanged: (runs: BackgroundAppRun[]) => void = () => {}) {
-    this.file = path.join(dataDir, "local-app-testing.json");
+  constructor(appRoot: string, private readonly onBackgroundRunsChanged: (runs: BackgroundAppRun[]) => void = () => {}) {
     const nativeRoot = appRoot.endsWith(".asar") ? appRoot + ".unpacked" : appRoot;
     this.executable = path.join(nativeRoot, "resources", "client-agent", "Pi Desktop Agent.exe");
-  }
-
-  async status(): Promise<AppTestStatus> {
-    const settings = await readFile(this.file, "utf8").then(text => JSON.parse(text) as AppTestSettings,
-      (error: NodeJS.ErrnoException) => {
-        if (error.code !== "ENOENT") throw error;
-        return { presentMonPath: "" };
-      });
-    return { presentMonPath: settings.presentMonPath ?? "", available: process.platform === "win32" && existsSync(this.executable) };
-  }
-
-  async configure(input: AppTestSettings): Promise<AppTestStatus> {
-    if (!input || typeof input.presentMonPath !== "string" || input.presentMonPath.length > 1024 ||
-        (input.presentMonPath && !/^[a-z]:[\\/].*\.exe$/i.test(input.presentMonPath)))
-      throw new Error("Укажите абсолютный путь к PresentMon.exe.");
-    await atomicStateWrite(this.file, JSON.stringify({ presentMonPath: input.presentMonPath }, null, 2) + "\n");
-    return this.status();
   }
 
   backgroundRuns(): BackgroundAppRun[] {
@@ -165,9 +144,9 @@ export class AppTesting {
   async request(conversationId: string, params: Params): Promise<unknown> {
     const action = String(params.action);
     if (!actions.has(action)) throw new Error("Неизвестное действие тестового рабочего стола.");
-    const status = await this.status();
-    if (action === "status") return { available: status.available, defaultMode: "background", fpsConfigured: Boolean(status.presentMonPath) };
-    if (!status.available) throw new Error("Помощник локального тестирования отсутствует в этой сборке.");
+    const available = process.platform === "win32" && existsSync(this.executable);
+    if (action === "status") return { available, defaultMode: "background" };
+    if (!available) throw new Error("Помощник локального тестирования отсутствует в этой сборке.");
     let worker = this.workers.get(conversationId);
     if (action === "launch" && worker) throw new Error("Сначала завершите приложение, запущенное в этом чате.");
     if (!worker) {
@@ -183,7 +162,7 @@ export class AppTesting {
     }
 
     try {
-      const result = await worker.request({ ...params, presentMonPath: status.presentMonPath }) as {
+      const result = await worker.request(params) as {
         running?: boolean; pid?: number; mode?: string;
       };
       if (action === "launch" && result.running && !worker.closing) {

@@ -219,8 +219,7 @@ try {
   await run(process.execPath, [npmCli, "run", "build"]);
   const grammars = await ensurePiLensGrammars(path.join(projectRoot, "node_modules", "pi-lens"));
   process.stdout.write(`Pi Lens: ${grammars.count} grammars verified before packaging.\n`);
-  // The portable distribution includes the standalone client helper automatically.
-  // No runtime is required on client PCs; publishing runs only as part of an explicit pack.
+  // Bundle the native Windows helper for local background app tests.
   const helperOutput = path.join(stagingRoot, "client-agent");
   await run("dotnet", ["publish", path.join(projectRoot, "client-agent", "PiDesktopAgent.csproj"), "-c", "Release", "-r", "win-x64", "-o", helperOutput]);
   await mkdir(path.join(projectRoot, "resources", "client-agent"), { recursive: true });

@@ -17,7 +17,7 @@ export function WebAccessSettingsPanel() {
     setBusy(true); setMessage("");
     try {
       const result = await window.piDesktop.saveWebAccessSettings({
-        localEnabled: settings.localEnabled, remoteEnabled: settings.remoteEnabled,
+        localEnabled: settings.localEnabled,
         address: settings.address, port: settings.port, username: settings.username, password, renewCertificate,
       });
       setSettings(result); setPassword("");
@@ -29,15 +29,13 @@ export function WebAccessSettingsPanel() {
     <h1>{t("Веб-доступ")}</h1>
     <p>{t("Встроенный HTTPS. Сертификат создаётся самим Pi Desktop — отдельные программы и выдача сертификата не нужны.")}</p>
     <div className="settings-card" style={{ padding: 20, display: "grid", gap: 16 }}>
-      <label><input type="checkbox" checked={settings.localEnabled} disabled={busy} onChange={e => setSettings({ ...settings, localEnabled: e.target.checked })} />{t(" Локальный режим — компьютер Pi Desktop и его чаты")}</label>
-      <label><input type="checkbox" checked={settings.remoteEnabled} disabled={busy} onChange={e => setSettings({ ...settings, remoteEnabled: e.target.checked })} />{t(" Удалённый режим — компьютер, где открыт браузер")}</label>
-      {!settings.remoteReady && <small>{t("Клиентский помощник отсутствует в этой сборке. Он включается в релиз при упаковке приложения.")}</small>}
-      <label>{t("Домен или IP")}<input style={{ display: "block", width: "100%" }} value={settings.address} disabled={busy} onChange={e => setSettings({ ...settings, address: e.target.value })} placeholder={t("pikawow.fun или выделенный IP")} /></label>
+      <label><input type="checkbox" checked={settings.localEnabled} disabled={busy} onChange={e => setSettings({ ...settings, localEnabled: e.target.checked })} />{t(" Включить веб-доступ")}</label>
+      <label>{t("Домен или IP")}<input style={{ display: "block", width: "100%" }} value={settings.address} disabled={busy} onChange={e => setSettings({ ...settings, address: e.target.value })} placeholder="203.0.113.10" /></label>
       <label>{t("Порт")}<input type="number" min="1024" max="65535" style={{ display: "block" }} value={settings.port} disabled={busy} onChange={e => setSettings({ ...settings, port: Number(e.target.value) })} /></label>
       <label>{t("Логин")}<input autoComplete="off" style={{ display: "block" }} value={settings.username} disabled={busy} onChange={e => setSettings({ ...settings, username: e.target.value })} /></label>
       <label>{settings.passwordConfigured ? t("Новый пароль (пусто — оставить текущий)") : t("Пароль")}<input type="password" autoComplete="new-password" style={{ display: "block" }} value={password} disabled={busy} onChange={e => setPassword(e.target.value)} placeholder={t("Не менее 12 символов")} /></label>
       <button disabled={busy} onClick={() => void save()}>{busy ? t("Применение…") : t("Сохранить")}</button>
-      {(settings.localEnabled || settings.remoteEnabled) && <button disabled={busy} onClick={() => {
+      {settings.localEnabled && <button disabled={busy} onClick={() => {
         if (confirm(t("Создать новый сертификат? Его отпечаток изменится. На всех клиентах потребуется сверить новый отпечаток и подтвердить доверие заново."))) void save(true);
       }}>{t("Создать новый сертификат")}</button>}
       <p role="status">{message || settings.error}</p>

@@ -14,14 +14,12 @@ import type { ComfySettings } from "../shared/comfy.js";
 import { generatedFile, generatedMediaResponse } from "./generated-media.js";
 import { parseGeneratedLink } from "../shared/generated-links.js";
 import { randomUUID } from "node:crypto";
-import type { RemoteRuntime } from "./remote-runtime.js";
 import { StartupTasks } from "./startup-tasks.js";
 import { installImageContextMenu } from "./image-context-menu.js";
 import { installEditorContextMenu } from "./editor-context-menu.js";
 import { translateUi, type InterfaceLanguage } from "../shared/interface-language.js";
 import { AppTesting } from "./app-testing.js";
 import { registerBackgroundPreviews } from "./background-preview.js";
-import type { AppTestSettings } from "../shared/app-testing.js";
 import type { WebAccessSettings } from "../shared/web-access.js";
 import type { SaveWebSearchSettings } from "../shared/web-search.js";
 import { createWebSearchSettings } from "./web-search-settings.js";
@@ -41,7 +39,6 @@ let logPath = "";
 let controlApi: Awaited<ReturnType<typeof import("../resources/control-api/server.mjs").startControlApi>> | undefined;
 let appTesting: AppTesting;
 let webAccess: import("../resources/web-access/server.mjs").WebAccessService | undefined;
-let remoteRuntime: RemoteRuntime | undefined;
 const startupTasks = new StartupTasks();
 const startupAbort = new AbortController();
 let windowShown = false, rendererReady = false, backgroundStarted = false;
@@ -151,8 +148,6 @@ function registerIpc(): void {
     return browserManager.ui(command);
   });
   ipcMain.handle("desktop:get-web-access-settings", async () => (await ensureWebAccess()).status());
-  ipcMain.handle("desktop:app-test-status", () => appTesting.status());
-  ipcMain.handle("desktop:save-app-test-settings", (_event, input: AppTestSettings) => appTesting.configure(input));
   ipcMain.handle("desktop:background-app-runs", () => appTesting.backgroundRuns());
   ipcMain.handle("desktop:stop-background-app", (_event, id: string) => appTesting.stopBackgroundRun(id));
   registerBackgroundPreviews(appTesting, projectRoot, () => mainWindow, t);
@@ -346,7 +341,6 @@ function registerIpc(): void {
   ipcMain.handle("desktop:set-builtin-prompt-disabled", async (_event, disabled: boolean) => {
     const saved = await store.setBuiltinPromptDisabled(disabled);
     piManager.invalidateInstructions();
-    remoteRuntime?.invalidateInstructions();
     return saved;
   });
   ipcMain.handle("desktop:get-comfy-settings", () => loadComfySettings(store.dataDir));
@@ -359,7 +353,6 @@ function registerIpc(): void {
   ipcMain.handle("desktop:save-global-prompt", async (_event, prompt: string) => {
     const saved = await store.saveGlobalPrompt(prompt);
     piManager.invalidateInstructions();
-    remoteRuntime?.invalidateInstructions();
     return saved;
   });
   ipcMain.handle("desktop:get-project-instructions", (_event, projectId: string) => store.getProjectInstructions(projectId));
@@ -516,7 +509,7 @@ async function initializeDesktop(): Promise<void> {
   await store.initialize({ refreshSessions: false });
   protocol.handle("pi-generated", (request) => generatedMediaResponse(store.dataDir, request));
   browserManager = new BrowserManager(store.dataDir, () => mainWindow, state => mainWindow?.webContents.send("desktop:browser-changed", state));
-  appTesting = new AppTesting(store.dataDir, projectRoot, runs => {
+  appTesting = new AppTesting(projectRoot, runs => {
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("desktop:background-app-runs-changed", runs);
   });
   piManager = new PiManager(store, () => mainWindow, (conversation) => {
@@ -525,7 +518,7 @@ async function initializeDesktop(): Promise<void> {
     if (!mainWindow?.isFocused() && Notification.isSupported()) {
       new Notification({ title: "Pi Desktop", body: t("Задача завершена: {0}", conversation.title) }).show();
     }
-  }, (channel, payload) => webAccess?.publish(channel, payload), undefined, (id, params) => browserManager.request(id, params), (id) => { browserManager.cancel(id); appTesting.cancel(id); },
+  }, (channel, payload) => webAccess?.publish(channel, payload), (id, params) => browserManager.request(id, params), (id) => { browserManager.cancel(id); appTesting.cancel(id); },
     (id, params) => appTesting.request(id, params), id => appTesting.disposeConversation(id));
   updateManager = new UpdateManager(store, projectRoot, process.execPath);
   registerIpc();
@@ -559,10 +552,8 @@ async function refreshSessionIndex(): Promise<void> {
 async function ensureWebAccess() {
   const service = await startupTasks.start("web-access", async () => {
     const dataDir = store.dataDir;
-    const [{ webBackend }, { RemoteRuntime }] = await Promise.all([import("./web-backend.js"), import("./remote-runtime.js")]);
+    const { webBackend } = await import("./web-backend.js");
     const { createWebAccess } = await import(pathToFileURL(path.join(projectRoot, "resources", "web-access", "server.mjs")).href) as typeof import("../resources/web-access/server.mjs");
-    remoteRuntime = new RemoteRuntime(store, projectRoot, process.execPath, (channel, payload, id) => webAccess?.publish(channel, payload, id));
-    const helperFile = path.join(projectRoot, "resources", "client-agent", "Pi Desktop Agent.exe");
     return createWebAccess({ dataDir, rendererDir: path.join(projectRoot, "dist"), backend: webBackend(store, piManager, { methods: {
       chooseProjectFolders: async () => { const result = await dialog.showOpenDialog(mainWindow!, { properties: ["openDirectory", "multiSelections"] }); return result.canceled ? [] : result.filePaths; },
       createProject: (name: string, paths: string[]) => store.addProject(name, paths),
@@ -578,11 +569,7 @@ async function ensureWebAccess() {
       deleteConversation: async (id: string) => { await piManager.deleteConversation(id); return true; },
       getProjectInstructions: (id: string) => store.getProjectInstructions(id),
       saveProjectInstructions: async (id: string, content: string) => { const result = await store.saveProjectInstructions(id, content); piManager.invalidateInstructions(id); return result; },
-    } }),
-      helperFile: await stat(helperFile).then(() => helperFile).catch(() => undefined),
-      remoteBackend: (id, broker, credential) => remoteRuntime!.backend(id, broker, credential),
-      onDeviceDisconnected: id => remoteRuntime?.disconnect(id),
-    });
+    } }) });
   }, value => value.close());
   webAccess = service;
   return service;
@@ -657,7 +644,7 @@ app.on("before-quit", (event) => {
   // session-read worker, a stalled cookies flush), and a surviving main process
   // keeps the portable application directory locked forever. The deadline reports
   // what stayed pending and exits anyway.
-  const pending = new Set(["startup tasks", "pi runtimes", "browser session", "app testing", "remote runtime"]);
+  const pending = new Set(["startup tasks", "pi runtimes", "browser session", "app testing"]);
   const track = async (name: string, task: Promise<unknown>): Promise<void> => {
     try { await task; } catch {
       // A failed cleanup is still a finished cleanup.
@@ -677,10 +664,9 @@ app.on("before-quit", (event) => {
     track("pi runtimes", piManager.shutdown()),
     track("browser session", browserManager?.dispose()),
     track("app testing", appTesting.dispose()),
-  ]).then(async () => { if (remoteRuntime) await track("remote runtime", remoteRuntime.close()); else pending.delete("remote runtime"); })
-    .finally(() => {
-      clearTimeout(deadline);
-      pending.clear();
-      finish();
-    });
+  ]).finally(() => {
+    clearTimeout(deadline);
+    pending.clear();
+    finish();
+  });
 });

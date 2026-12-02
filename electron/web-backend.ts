@@ -10,7 +10,7 @@ import path from "node:path";
 import { imageSize } from "image-size";
 
 /** Browser calls are explicitly allowed here, not forwarded to arbitrary IPC. */
-export function webBackend(store: DataStore, manager: PiManager, options?: { methods?: Record<string, (...args: any[]) => unknown>; mediaDataDir?: string; validateAttachments?: (attachments: Attachment[]) => void }) {
+export function webBackend(store: DataStore, manager: PiManager, options?: { methods?: Record<string, (...args: any[]) => unknown> }) {
   const methods = {
     uploadAttachment: async (input: { name: string; data: string }): Promise<Attachment> => {
       if (!input || typeof input.name !== "string" || input.name.length > 255 || typeof input.data !== "string" || input.data.length > 12 * 1024 * 1024 || !/^[A-Za-z0-9+/]*={0,2}$/.test(input.data)) throw new Error("Неверное вложение");
@@ -42,14 +42,15 @@ export function webBackend(store: DataStore, manager: PiManager, options?: { met
     renameConversation: (id: string, title: string) => manager.renameConversation(id, title),
     archiveConversation: (id: string) => manager.archiveConversation(id),
     restoreConversation: (id: string) => manager.restoreConversation(id),
-    sendPrompt: (id: string, message: string, attachments: Attachment[], behavior?: "steer" | "followUp") => manager.sendPrompt(id, message, attachments, behavior),
-    queuePrompt: (id: string, message: string, attachments: Attachment[]) => manager.queuePrompt(id, message, attachments),
+    sendPrompt: (id: string, message: string, attachments: Attachment[], behavior?: "steer" | "followUp" | null, requestPlan?: boolean) =>
+      manager.sendPrompt(id, message, attachments, behavior ?? undefined, undefined, false, requestPlan === true),
+    queuePrompt: (id: string, message: string, attachments: Attachment[], requestPlan?: boolean) => manager.queuePrompt(id, message, attachments, requestPlan === true),
     sendQueuedPrompt: (id: string, prompt: string) => manager.sendQueuedPrompt(id, prompt),
     removeQueuedPrompt: (id: string, prompt: string) => manager.removeQueuedPrompt(id, prompt),
     abort: (id: string) => manager.abort(id),
     pauseConversation: (id: string) => manager.pauseConversation(id),
     resumeConversation: (id: string) => manager.resumeConversation(id),
-    setGoal: (id: string, objective: string, attachments: Attachment[]) => manager.setGoal(id, objective, attachments),
+    setGoal: (id: string, objective: string, attachments: Attachment[], requestPlan?: boolean) => manager.setGoal(id, objective, attachments, requestPlan === true),
     controlGoal: (id: string, action: "pause" | "resume" | "remove") => manager.controlGoal(id, action),
     controlPlan: (id: string, action: "pause" | "resume") => manager.controlPlan(id, action),
     controlPlanning: (id: string, action: "start" | "revise" | "approve" | "cancel" | "remove", revision: number) => manager.controlPlanning(id, action, revision),
@@ -79,13 +80,12 @@ export function webBackend(store: DataStore, manager: PiManager, options?: { met
         const [id, message, attachments, behavior] = args;
         if (typeof id !== "string" || typeof message !== "string" || !message.trim() || !Array.isArray(attachments) || attachments.length > 20 ||
           attachments.some((item: Attachment) => !item || typeof item.name !== "string" || typeof item.path !== "string" || typeof item.id !== "string" || (item.data !== undefined && typeof item.data !== "string")) ||
-          (method === "sendPrompt" && behavior !== undefined && !["steer", "followUp"].includes(String(behavior)))) throw new Error("Неверное сообщение");
-        options?.validateAttachments?.(attachments as Attachment[]);
+          (method === "sendPrompt" && behavior != null && behavior !== "steer" && behavior !== "followUp")) throw new Error("Неверное сообщение");
       }
       return Reflect.apply(methods[method as keyof typeof methods], undefined, args);
     },
     media(kind: string, filename: string, method: string, range?: string) {
-      return generatedMediaResponse(options?.mediaDataDir ?? store.dataDir, new Request(`pi-generated://${kind}/${encodeURIComponent(filename)}`, {
+      return generatedMediaResponse(store.dataDir, new Request(`pi-generated://${kind}/${encodeURIComponent(filename)}`, {
         method, headers: range ? { range } : {},
       }));
     },

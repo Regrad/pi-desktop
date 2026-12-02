@@ -68,7 +68,7 @@ Archiving a chat keeps its files. Deleting it moves its own folder to the Window
 
 Ask Pi to test a local Windows application using its absolute `.exe` path. Pi starts it on a private Windows desktop by default. Ask for a visible launch to open a new instance on your regular desktop.
 
-Pi can capture windows that support drawing into a bitmap and send clicks and keystrokes to compatible controls. Some GPU-rendered windows and games that read raw input need their own test interface. To measure frame presentation rates, set the path to the standalone PresentMon console executable in **Settings → Background app testing**.
+Pi can capture windows that support drawing into a bitmap and send clicks and keystrokes to compatible controls. Some GPU-rendered windows and games that read raw input need their own test interface.
 
 ## Extensions
 
@@ -130,7 +130,13 @@ The local control API can list projects and chats, start work, read task status,
 
 The API listens only on `127.0.0.1`. Its address and per-launch token are stored in `data/control-api/connection.json`. Treat that file like a password: it gives access to the app's tools.
 
-Remote access over HTTPS is not available in the current interface. Its implementation remains in the source.
+## Web access
+
+Open **Settings → Web access** in Pi Desktop. Enter the IP address you will use in the browser, choose a port, and set a username and password. For access over the internet, use your public IP address. If Pi Desktop is behind a router, forward that TCP port to the computer running Pi Desktop and allow it through the computer's firewall.
+
+Open the HTTPS address shown in the settings and check the certificate fingerprint before entering your password.
+
+The browser opens the host's chats and runs tools on the computer running Pi Desktop.
 
 ## License
 

@@ -19,7 +19,7 @@ test("removed Idol tool is not shipped or recommended", async () => {
 });
 
 test("preparation and universal workflow execution are absent from settings and the host", async () => {
-  for (const file of ["src/ComfySettings.tsx", "electron/main.ts", "electron/preload.cts", "shared/types.ts", "electron/web-backend.ts", "electron/remote-runtime.ts", "electron/pi-manager.ts"]) {
+  for (const file of ["src/ComfySettings.tsx", "electron/main.ts", "electron/preload.cts", "shared/types.ts", "electron/web-backend.ts", "electron/pi-manager.ts"]) {
     const source = await readFile(new URL(`../${file}`, import.meta.url), "utf8");
     assert.doesNotMatch(source, /ComfyLibraryPreparation|startComfyPreparation|getComfyPreparation|cancelComfyPreparation|listComfyWorkflows|inspectComfyWorkflow|comfy_compile|Подготовить.*карточки/, file);
   }

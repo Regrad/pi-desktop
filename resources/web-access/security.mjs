@@ -6,18 +6,21 @@ import path from "node:path";
 import { generate } from "selfsigned";
 
 const scrypt = promisify(scryptCallback);
-export const defaults = Object.freeze({ localEnabled: false, remoteEnabled: false, address: "pikawow.fun", port: 1369, username: "" });
+export const defaults = Object.freeze({ localEnabled: false, address: "", port: 1369, username: "" });
 
 export function normalizeSettings(input) {
-  if (!input || typeof input !== "object" || typeof input.localEnabled !== "boolean" || typeof input.remoteEnabled !== "boolean") throw new Error("Неверные настройки веб-доступа");
+  if (!input || typeof input !== "object" || typeof input.localEnabled !== "boolean") throw new Error("Неверные настройки веб-доступа");
+  const { localEnabled } = input;
   const address = String(input.address ?? "").trim().toLowerCase();
-  if (!address || address.length > 253 || (!isIP(address) && address.split(".").some(label => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)))) throw new Error("Укажите домен или IP без протокола, пути и порта");
+  if (!address && localEnabled) throw new Error("Укажите IP-адрес или домен для веб-доступа");
+  if (address && (address.length > 253 || (!isIP(address) && address.split(".").some(label => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)))))
+    throw new Error("Укажите домен или IP без протокола, пути и порта");
   const port = Number(input.port);
   if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error("Порт должен быть от 1024 до 65535");
   const username = String(input.username ?? "").trim();
   if (username.length > 100 || /[\x00-\x1f]/.test(username)) throw new Error("Неверный логин");
-  if ((input.localEnabled || input.remoteEnabled) && !username) throw new Error("Задайте логин");
-  return { localEnabled: input.localEnabled, remoteEnabled: input.remoteEnabled, address, port, username };
+  if (localEnabled && !username) throw new Error("Задайте логин");
+  return { localEnabled, address, port, username };
 }
 
 export async function hashPassword(password) {
@@ -45,7 +48,7 @@ export async function readSettings(dataDir) {
   try {
     const value = JSON.parse(await readFile(path.join(dataDir, "web-access", "settings.json"), "utf8"));
     const settings = normalizeSettings(value);
-    if ((settings.localEnabled || settings.remoteEnabled) && (!/^[a-f0-9]{64}$/.test(value.credential?.salt ?? "") || !/^[a-f0-9]{64}$/.test(value.credential?.hash ?? ""))) throw new Error("Повреждены данные входа");
+    if (settings.localEnabled && (!/^[a-f0-9]{64}$/.test(value.credential?.salt ?? "") || !/^[a-f0-9]{64}$/.test(value.credential?.hash ?? ""))) throw new Error("Повреждены данные входа");
     return { ...settings, credential: value.credential };
   } catch (error) {
     if (error.code === "ENOENT") return { ...defaults };

@@ -233,7 +233,7 @@ export class UpdateManager {
         appRoot: this.appRoot,
         mcpEntryPath: path.join(this.appRoot, "node_modules", "@zavora-ai", "computer-use-mcp", "dist", "server.js"),
         mcpDirectTools: [],
-        remoteEnvironment: { PI_OFFLINE: "1", PI_LENS_HOME: path.join(smokeDir, "pi-lens") },
+        environment: { PI_OFFLINE: "1", PI_LENS_HOME: path.join(smokeDir, "pi-lens") },
         onEvent: (event) => { if (event.type === "extension_error") errors.push(String(event.error)); },
         onExtensionUi: () => undefined,
         onExit: (error) => { if (error) errors.push(error.message); },

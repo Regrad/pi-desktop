@@ -23,6 +23,7 @@ import {
   FolderOpen,
   Gauge,
   GitBranch,
+  Globe,
   Keyboard,
   Menu,
   MessageSquarePlus,
@@ -90,7 +91,6 @@ import { NotebookSettings } from "./NotebookSettings";
 import { BrowserPanel } from "./BrowserPanel";
 import { ComfySettingsPanel } from "./ComfySettings";
 import { WebAccessSettingsPanel } from "./WebAccessSettings";
-import { AppTestingSettings } from "./AppTestingSettings";
 import { BuiltinPromptSetting } from "./BuiltinPromptSetting";
 import { BackgroundApps } from "./BackgroundApps";
 import { WebSearchSettingsPanel } from "./WebSearchSettings";
@@ -160,7 +160,6 @@ interface Notice {
 type SettingsSection =
   | "general"
   | "web-access"
-  | "app-testing"
   | "web-search"
   | "comfyui"
   | "models"
@@ -2584,10 +2583,9 @@ function SettingsPage({
     icon: typeof Settings;
   }> = [
     { id: "general", label: t("Общее"), icon: Settings },
-    // Web access is paused: keep its implementation, but hide the settings entry.
-    ...(!window.piDesktop.webClient ? [{ id: "app-testing" as const, label: t("Фоновые тесты приложений"), icon: Boxes }] : []),
     { id: "models", label: t("Модели"), icon: Cpu },
     { id: "web-search", label: t("Веб-поиск"), icon: Search },
+    ...(!window.piDesktop.webClient ? [{ id: "web-access" as const, label: t("Веб-доступ"), icon: Globe }] : []),
     { id: "comfyui", label: "ComfyUI", icon: Boxes },
     { id: "modules", label: t("Модули"), icon: Boxes },
     { id: "customization", label: t("Кастомизация"), icon: Pencil },
@@ -2971,7 +2969,6 @@ function SettingsPage({
         <div className="settings-inner">
           {section === "comfyui" && <ComfySettingsPanel />}
           {section === "web-access" && <WebAccessSettingsPanel />}
-          {section === "app-testing" && <AppTestingSettings />}
           {section === "web-search" && <WebSearchSettingsPanel />}
           {section === "general" && (
             <>
@@ -5635,7 +5632,7 @@ export default function App() {
       } else if (event.shiftKey && event.key.toLocaleLowerCase() === "p") {
         event.preventDefault();
         if (activeConversationId) setCommandPaletteOpen(true);
-      } else if (event.key.toLocaleLowerCase() === "p" && activeConversationId && !settingsOpen && window.piDesktop.webMode !== "remote") {
+      } else if (event.key.toLocaleLowerCase() === "p" && activeConversationId && !settingsOpen) {
         event.preventDefault();
         setFilePicker({ chatId: activeConversationId });
       } else if (event.key === ",") {
@@ -6426,7 +6423,7 @@ export default function App() {
                     "Pi Desktop"}
                 </strong>
                 <div className="header-spacer" />
-                {activeConversationId && window.piDesktop.webMode !== "remote" && <button className={`notebook-toggle${skillsOpen ? " is-active" : ""}`} title={t("Навыки — переиспользуемые инструкции")}
+                {activeConversationId && <button className={`notebook-toggle${skillsOpen ? " is-active" : ""}`} title={t("Навыки — переиспользуемые инструкции")}
                   aria-label={t("Навыки")} aria-expanded={skillsOpen} onClick={() => { setSkillsOpen(value => !value); setPlanningOpen(false); setNotebookOpen(false); }}><Wrench size={17} /><span>{t("Навыки")}</span></button>}
                 {activeConversationId && planning && <button className={`notebook-toggle${planningOpen ? " is-active" : ""}`} title={planning.phase === "completed" ? t("План реализации выполнен") : t("Документ плана реализации")}
                   aria-label={t("План реализации")} aria-expanded={planningOpen} onClick={() => { setPlanningOpen(value => !value); setNotebookOpen(false); setSkillsOpen(false); }}>{planning.phase === "completed" ? <Check size={17} /> : <ListChecks size={17} />}<span>{planning.phase === "completed" ? t("План выполнен") : t("План")}</span></button>}
@@ -6886,7 +6883,7 @@ export default function App() {
                         const { value, selectionStart: end } = event.target;
                         const previous = inputRef.current;
                         changeInput(value);
-                        if (value.length <= previous.length || !activeConversationId || window.piDesktop.webMode === "remote") return;
+                        if (value.length <= previous.length || !activeConversationId) return;
                         const mention = /(?:^|\s)@([^\s@]*)$/.exec(value.slice(0, end));
                         if (!mention) return;
                         const start = end - mention[1].length - 1;
@@ -7335,9 +7332,9 @@ export default function App() {
                   }}
                 >
                   <MessageSquarePlus size={15} />{t(" Новый чат")}</button>
-                {window.piDesktop.webMode !== "remote" && <button onClick={() => { setProjectMenu(undefined); setWorktreeProject(project); }}>
+                <button onClick={() => { setProjectMenu(undefined); setWorktreeProject(project); }}>
                   <GitBranch size={15} />{t("Новый чат в рабочей копии")}
-                </button>}
+                </button>
                 <div className="conversation-menu-separator" />
                 <button
                   className="danger"

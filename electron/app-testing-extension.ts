@@ -6,9 +6,9 @@ export default function appTestingExtension(pi: ExtensionAPI) {
   pi.registerTool({
     name: "desktop_app",
     label: "Тестирование приложений",
-    description: "Test a local Windows application or game on a private Windows desktop. Launch defaults to background. Use mode visible only when the user asks to open the app on their desktop. Use state, screenshot, input, and optional PresentMon FPS.",
+    description: "Test a local Windows application or game on a private Windows desktop. Launch defaults to background. Use mode visible only when the user asks to open the app on their desktop. Use state, screenshot, and input.",
     parameters: Type.Object({
-      action: Type.Union(["status", "launch", "state", "screenshot", "click", "move", "scroll", "key", "text", "stop", "fps"].map(action => Type.Literal(action))),
+      action: Type.Union(["status", "launch", "state", "screenshot", "click", "move", "scroll", "key", "text", "stop"].map(action => Type.Literal(action))),
       mode: Type.Optional(Type.Union([Type.Literal("background"), Type.Literal("visible")])),
       windowId: Type.Optional(Type.String({ maxLength: 24 })),
       executable: Type.Optional(Type.String({ maxLength: 1024 })),
@@ -21,7 +21,6 @@ export default function appTestingExtension(pi: ExtensionAPI) {
       delta: Type.Optional(Type.Integer({ minimum: -12000, maximum: 12000 })),
       key: Type.Optional(Type.String({ maxLength: 64 })),
       text: Type.Optional(Type.String({ maxLength: 10000 })),
-      seconds: Type.Optional(Type.Integer({ minimum: 2, maximum: 12 })),
     }, { additionalProperties: false }),
     promptGuidelines: [
       "Use an absolute local .exe path. Click, move and scroll use screenshot-relative coordinates and its frameId. Use state to discover windows, then choose windowId if needed.",

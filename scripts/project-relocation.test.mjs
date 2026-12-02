@@ -67,11 +67,6 @@ test("moving the root follows nested folders, leaves foreign ones and checks the
   assert.equal(updated.path, target, "the primary folder follows");
   assert.deepEqual(updated.paths, [target, path.join(target, "packages", "server"), outside],
     "nested folders move with the project, unrelated ones stay where they are");
-
-  const elsewhere = path.join(root, "second", "move");
-  await store.moveProjectRoot(project.id, target, elsewhere, true);
-  assert.equal(store.getProject(project.id).path, elsewhere,
-    "a verified folder is accepted without checking this computer");
 });
 
 test("the folder list can be edited by hand and always keeps a primary folder", async t => {

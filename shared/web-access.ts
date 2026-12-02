@@ -1,6 +1,5 @@
 export interface WebAccessSettings {
   localEnabled: boolean;
-  remoteEnabled: boolean;
   address: string;
   port: number;
   username: string;
@@ -17,5 +16,4 @@ export interface WebAccessStatus extends Omit<WebAccessSettings, "password"> {
   fingerprint: string;
   validTo: string;
   error: string;
-  remoteReady: boolean;
 }

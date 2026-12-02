@@ -434,11 +434,7 @@ export interface PiDesktopApi {
   getNotebookCharacterLimit(): Promise<number>;
   setNotebookCharacterLimit(value: number): Promise<number>;
   readonly webClient?: boolean;
-  readonly webMode?: "local" | "remote";
   getGeneratedMediaUrl?(kind: string, filename: string): string;
-  showGeneratedOnClient?(kind: string, filename: string): Promise<unknown>;
-  getAppTestStatus(): Promise<import("./app-testing.js").AppTestStatus>;
-  saveAppTestSettings(settings: import("./app-testing.js").AppTestSettings): Promise<import("./app-testing.js").AppTestStatus>;
   getBackgroundAppRuns(): Promise<import("./app-testing.js").BackgroundAppRun[]>;
   showBackgroundApp(id: string): Promise<void>;
   stopBackgroundApp(id: string): Promise<void>;
