@@ -25,7 +25,7 @@ The interface starts in English. Switch to Russian in **Settings → General →
 - Set a goal that the model can continue across turns. Pause it when needed or stop the current response.
 - Save useful details in a chat notebook and reuse instructions through skills.
 - Search the web and read relevant excerpts with clickable sources. Ask about a specific URL to open it directly.
-- Open a browser tab that both you and the model can use.
+- Open a browser tab that both you and the model can use. While the model works in the tab, a live preview appears beside the chat.
 - Attach images, paste them from the clipboard, open a larger preview, or copy them with a right click.
 
 Chats can keep running in the background while you switch between them. Messages sent during a response go into a queue; use **Steer** to send a correction into the current run.
@@ -67,6 +67,8 @@ Archiving a chat keeps its files. Deleting it moves its own folder to the Window
 ## Background app testing
 
 Ask Pi to test a local Windows application using its absolute `.exe` path. Pi starts it on a private Windows desktop by default. Ask for a visible launch to open a new instance on your regular desktop.
+
+Open the background apps menu to see live thumbnails of compatible windows, including after the model finishes its turn.
 
 Pi can capture windows that support drawing into a bitmap and send clicks and keystrokes to compatible controls. Some GPU-rendered windows and games that read raw input need their own test interface.
 
