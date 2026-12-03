@@ -681,6 +681,7 @@ export const englishUi: Readonly<Record<string, string>> = {
   "Изображение {0}": "Image {0}",
   "Фоновые приложения": "Background apps",
   "Показать окно": "Show window",
+  "Показать окно {0}": "Show {0} window",
   "Просмотр скрытого окна": "Hidden window preview",
   "Ожидаем окно приложения…": "Waiting for the app window…",
   "Приложение не отдаёт кадр": "The app did not provide a frame",

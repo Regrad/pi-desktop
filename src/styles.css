@@ -166,6 +166,21 @@ button:not(:disabled) {
 .background-app-show:hover:not(:disabled) { background: #e9eee9; border-color: #e0e7e0; }
 .background-app-stop:hover:not(:disabled) { color: #943d36; background: #faf0ef; border-color: #efd7d4; }
 .background-app-show:disabled, .background-app-stop:disabled { opacity: .65; }
+.background-app-thumbnail {
+  display: grid;
+  place-items: center;
+  width: min(250px, calc(100% - 38px));
+  aspect-ratio: 16 / 9;
+  margin: 8px 0 3px 38px;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #292d2b;
+  contain: layout paint;
+}
+.background-app-thumbnail:hover:not(:disabled) { outline: 2px solid #aebfb4; }
+.background-app-thumbnail img { width: 100%; height: 100%; object-fit: contain; }
 .background-app-processes { margin: 4px 0 0 38px; color: #616661; font-size: 11px; }
 .background-app-processes summary { cursor: pointer; border-radius: 4px; padding: 2px 0; }
 .background-app-processes ul {

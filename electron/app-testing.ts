@@ -78,14 +78,14 @@ class DesktopTestWorker {
     });
   }
 
-  preview(): Promise<BackgroundAppPreview> {
+  preview(thumbnail: boolean): Promise<BackgroundAppPreview> {
     if (this.closing) return Promise.resolve({ status: "ended" });
     if (this.pendingPreview) return Promise.resolve({ status: "waiting" });
     const id = randomUUID();
     return new Promise(resolve => {
       const timer = setTimeout(() => this.finishPreview({ status: "unavailable" }), 3000);
       this.pendingPreview = { id, resolve, timer };
-      this.child.stdin.write(JSON.stringify({ id, preview: true }) + "\n");
+      this.child.stdin.write(JSON.stringify({ id, preview: true, thumbnail }) + "\n");
     });
   }
 
@@ -133,8 +133,8 @@ export class AppTesting {
     await this.backgroundWorker(id)?.close();
   }
 
-  previewBackgroundRun(id: string): Promise<BackgroundAppPreview> {
-    return this.backgroundWorker(id)?.preview() ?? Promise.resolve({ status: "ended" });
+  previewBackgroundRun(id: string, thumbnail = false): Promise<BackgroundAppPreview> {
+    return this.backgroundWorker(id)?.preview(thumbnail) ?? Promise.resolve({ status: "ended" });
   }
 
   private backgroundWorker(id: string) {

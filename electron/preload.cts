@@ -12,6 +12,7 @@ const api: PiDesktopApi = {
   getNotebookCharacterLimit: () => ipcRenderer.invoke("desktop:get-notebook-limit"),
   setNotebookCharacterLimit: (value) => ipcRenderer.invoke("desktop:set-notebook-limit", value),
   getBackgroundAppRuns: () => ipcRenderer.invoke("desktop:background-app-runs"),
+  getBackgroundAppThumbnail: id => ipcRenderer.invoke("desktop:background-app-thumbnail", id),
   showBackgroundApp: id => ipcRenderer.invoke("desktop:show-background-app", id),
   stopBackgroundApp: id => ipcRenderer.invoke("desktop:stop-background-app", id),
   onBackgroundAppRunsChanged: listener => subscribe("desktop:background-app-runs-changed", listener),

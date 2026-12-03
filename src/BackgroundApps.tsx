@@ -1,5 +1,5 @@
 import { AppWindow, ChevronDown, Eye, Square, X } from "lucide-react";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { BackgroundAppRun } from "../shared/app-testing";
 import type { ConversationRecord } from "../shared/types";
 import { t } from "./i18n";
@@ -7,9 +7,12 @@ import { t } from "./i18n";
 export function BackgroundApps({ conversations }: { conversations: ConversationRecord[] }) {
   const [runs, setRuns] = useState<BackgroundAppRun[]>([]);
   const [open, setOpen] = useState(false);
+  const [thumbnails, setThumbnails] = useState<ReadonlyMap<string, string>>(() => new Map());
   const [stopping, setStopping] = useState<ReadonlySet<string>>(() => new Set());
   const [error, setError] = useState<"preview" | "stop">();
   const id = useId();
+  const panel = useRef<HTMLElement>(null);
+  const runIds = runs.map(run => run.id).join(",");
 
   useEffect(() => {
     let active = true;
@@ -23,6 +26,67 @@ export function BackgroundApps({ conversations }: { conversations: ConversationR
     }).catch(() => {});
     return () => { active = false; unsubscribe(); };
   }, []);
+
+  useEffect(() => {
+    const request = window.piDesktop.getBackgroundAppThumbnail;
+    const root = panel.current;
+    const ids = open ? runIds.split(",").filter(Boolean) : [];
+    setThumbnails(current => [...current.keys()].every(id => ids.includes(id)) ? current
+      : new Map([...current].filter(([id]) => ids.includes(id))));
+    if (!request || !root || !ids.length) return;
+
+    const visible = new Set<string>();
+    const retryAt = new Map<string, number>();
+    let active = true;
+    let pending = false;
+    let index = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const schedule = (delay: number) => {
+      clearTimeout(timer);
+      if (active && !pending && visible.size && document.visibilityState === "visible") timer = setTimeout(() => void refresh(), delay);
+    };
+    const refresh = async () => {
+      if (!active || pending || document.visibilityState !== "visible" || !root.matches(":popover-open")) return;
+      const now = performance.now();
+      const eligible = ids.map((_, offset) => ids[(index + offset) % ids.length]).find(id => visible.has(id) && (retryAt.get(id) ?? 0) <= now);
+      if (!eligible) { schedule(600); return; }
+      index = (ids.indexOf(eligible) + 1) % ids.length;
+      pending = true;
+      const result = await request(eligible).catch(() => undefined);
+      pending = false;
+      if (!active) return;
+      if (result) {
+        if (result.status !== "frame") retryAt.set(eligible, performance.now() + (result.status === "waiting" ? 2000 : 4000));
+        setThumbnails(current => {
+          const frame = result.status === "frame" ? result.data : undefined;
+          if (current.get(eligible) === frame) return current;
+          const next = new Map(current);
+          if (frame) next.set(eligible, frame);
+          else next.delete(eligible);
+          return next;
+        });
+      }
+      schedule(600);
+    };
+    const observer = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        const runId = (entry.target as HTMLElement).dataset.backgroundRun;
+        if (!runId) continue;
+        if (entry.isIntersecting) visible.add(runId);
+        else visible.delete(runId);
+      }
+      schedule(0);
+    }, { root });
+    root.querySelectorAll("[data-background-run]").forEach(row => observer.observe(row));
+    const refreshVisibility = () => schedule(0);
+    document.addEventListener("visibilitychange", refreshVisibility);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      observer.disconnect();
+      document.removeEventListener("visibilitychange", refreshVisibility);
+    };
+  }, [open, runIds]);
 
   async function stop(run: BackgroundAppRun) {
     setError(undefined);
@@ -53,7 +117,7 @@ export function BackgroundApps({ conversations }: { conversations: ConversationR
       <span className="background-app-count">{runs.length}</span>
       <ChevronDown size={12} aria-hidden="true" />
     </button>
-    <section className="background-app-panel" id={id} popover="auto" role="dialog" aria-labelledby={`${id}-heading`}
+    <section className="background-app-panel" id={id} popover="auto" role="dialog" aria-labelledby={`${id}-heading`} ref={panel}
       onToggle={event => {
         const next = event.currentTarget.matches(":popover-open");
         setOpen(next);
@@ -73,7 +137,8 @@ export function BackgroundApps({ conversations }: { conversations: ConversationR
           const executable = run.executable.split(/[\\/]/).at(-1) || run.executable;
           const chat = conversations.find(item => item.id === run.conversationId);
           const busy = stopping.has(run.id);
-          return <li key={run.id}>
+          const thumbnail = thumbnails.get(run.id);
+          return <li key={run.id} data-background-run={run.id}>
             <div className="background-app-row">
               <AppWindow className="background-app-icon" size={17} aria-hidden="true" />
               <div className="background-app-label">
@@ -92,6 +157,10 @@ export function BackgroundApps({ conversations }: { conversations: ConversationR
                 </button>
               </div>
             </div>
+            {thumbnail && <button className="background-app-thumbnail" type="button" disabled={busy}
+              aria-label={t("Показать окно {0}", executable)} title={t("Показать окно")} onClick={() => void show(run)}>
+              <img src={`data:image/png;base64,${thumbnail}`} alt="" draggable={false} />
+            </button>}
             <details className="background-app-processes">
               <summary>{t("Процессы · {0}", run.processes.length)}</summary>
               <ul>

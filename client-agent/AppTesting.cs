@@ -31,10 +31,11 @@ internal sealed class AppTesting : IDisposable
                 var id = request["id"]?.GetValue<string>() ?? throw new InvalidDataException();
                 if (request["preview"]?.GetValue<bool>() == true)
                 {
+                    var maxSide = request["thumbnail"]?.GetValue<bool>() == true ? 384 : 1200;
                     if (preview is { IsCompleted: false })
                         output.WriteLine(new JsonObject { ["id"] = id, ["result"] = PreviewStatus("unavailable") }.ToJsonString());
                     else
-                        preview = Task.Run(() => output.WriteLine(new JsonObject { ["id"] = id, ["result"] = session.Preview() }.ToJsonString()));
+                        preview = Task.Run(() => output.WriteLine(new JsonObject { ["id"] = id, ["result"] = session.Preview(maxSide) }.ToJsonString()));
                     continue;
                 }
                 if (request["cancel"]?.GetValue<bool>() == true)
@@ -75,7 +76,7 @@ internal sealed class AppTesting : IDisposable
 
     private static JsonObject PreviewStatus(string status) => new() { ["status"] = status };
 
-    private JsonObject Preview()
+    private JsonObject Preview(int maxSide)
     {
         DesktopTestProcess? current;
         lock (appLock) current = app;
@@ -86,7 +87,7 @@ internal sealed class AppTesting : IDisposable
             {
                 var window = DesktopTestWindow.List(current, desktop).FirstOrDefault();
                 if (window is null) return PreviewStatus(current.Running ? "waiting" : "ended");
-                var screenshot = window.Screenshot(maxSide: 1200);
+                var screenshot = window.Screenshot(maxSide);
                 return new JsonObject { ["status"] = "frame", ["data"] = screenshot["data"]!.DeepClone() };
             });
         }

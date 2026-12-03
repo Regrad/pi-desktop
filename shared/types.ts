@@ -436,6 +436,7 @@ export interface PiDesktopApi {
   readonly webClient?: boolean;
   getGeneratedMediaUrl?(kind: string, filename: string): string;
   getBackgroundAppRuns(): Promise<import("./app-testing.js").BackgroundAppRun[]>;
+  getBackgroundAppThumbnail?(id: string): Promise<import("./app-testing.js").BackgroundAppPreview | undefined>;
   showBackgroundApp(id: string): Promise<void>;
   stopBackgroundApp(id: string): Promise<void>;
   onBackgroundAppRunsChanged(listener: (runs: import("./app-testing.js").BackgroundAppRun[]) => void): () => void;
