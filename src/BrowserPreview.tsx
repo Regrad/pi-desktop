@@ -18,11 +18,10 @@ function actionLabel(action: string): string {
   }
 }
 
-export function BrowserPreview({ activity, expanded, onToggle, onVisibility }: {
+export function BrowserPreview({ activity, expanded = true, onToggle }: {
   activity: BrowserPreviewActivity;
-  expanded: boolean;
-  onToggle: () => void;
-  onVisibility: (id: string, visible: boolean) => void;
+  expanded?: boolean;
+  onToggle?: () => void;
 }) {
   const card = useRef<HTMLDivElement>(null);
   const pointer = useRef<HTMLSpanElement>(null);
@@ -31,7 +30,7 @@ export function BrowserPreview({ activity, expanded, onToggle, onVisibility }: {
   const lastClick = useRef<number | undefined>(undefined);
   const [frame, setFrame] = useState<{ url: string; ratio: number }>();
   const [visible, setVisible] = useState(false);
-  const { id, conversationId, tabId, revision, suspended, panelVisible, active } = activity;
+  const { id, conversationId, tabId, suspended, active } = activity;
   const live = active && expanded;
   const frameUrl = frame?.url;
 
@@ -45,12 +44,6 @@ export function BrowserPreview({ activity, expanded, onToggle, onVisibility }: {
     document.addEventListener("visibilitychange", refresh);
     return () => { observer.disconnect(); document.removeEventListener("visibilitychange", refresh); };
   }, []);
-
-  useEffect(() => {
-    if (!active) return;
-    onVisibility(id, visible);
-    return () => onVisibility(id, false);
-  }, [active, id, onVisibility, visible]);
 
   useEffect(() => () => { if (frameUrl) URL.revokeObjectURL(frameUrl); }, [frameUrl]);
 
@@ -67,7 +60,7 @@ export function BrowserPreview({ activity, expanded, onToggle, onVisibility }: {
     let timer: ReturnType<typeof setTimeout>;
     const update = async () => {
       const start = performance.now();
-      const result = await capture(conversationId, id, sequence.current, live && !panelVisible).catch(() => undefined);
+      const result = await capture(conversationId, id, sequence.current, live).catch(() => undefined);
       if (cancelled || !result) return;
       if (result.jpeg && result.width && result.height) {
         sequence.current = result.sequence;
@@ -89,7 +82,7 @@ export function BrowserPreview({ activity, expanded, onToggle, onVisibility }: {
     };
     void update();
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [conversationId, id, revision, suspended, panelVisible, visible, active, expanded, live]);
+  }, [conversationId, id, suspended, visible, active, expanded, live]);
 
   const title = activity.title || activity.domain;
   const detail = activity.domain || t("Встроенный браузер");
@@ -98,7 +91,7 @@ export function BrowserPreview({ activity, expanded, onToggle, onVisibility }: {
   const thumbnail = !suspended && frame ? <img src={frame.url} alt="" draggable={false} /> : null;
 
   return (
-    <div ref={card} className={`browser-preview${live ? " browser-preview-live" : ""}`}>
+    <div ref={card} className={`browser-preview${active ? " browser-preview-live" : ""}`}>
       {!active ? <>
         <div className="browser-preview-thumbnail">{thumbnail ?? <Globe size={18} />}</div>
         <div className="browser-preview-labels">
@@ -109,6 +102,7 @@ export function BrowserPreview({ activity, expanded, onToggle, onVisibility }: {
         <div className="browser-preview-header">
           <button type="button" className="browser-preview-toggle" aria-expanded={expanded} onClick={onToggle}>
             <ChevronRight className="browser-preview-chevron" size={14} />
+            <span className="browser-preview-indicator" aria-hidden="true" />
             <span className="browser-preview-labels">
               <strong>{suspended ? t("Браузер передан тебе") : activity.label || actionLabel(activity.action)}</strong>
               <span title={title}>{title === detail ? detail : `${detail} · ${title}`}</span>

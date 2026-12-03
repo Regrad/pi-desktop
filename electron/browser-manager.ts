@@ -19,8 +19,6 @@ type Preview = {
   completedPage?: Pick<BrowserPreviewActivity, "title" | "domain">;
   revision: number;
   suspended: boolean;
-  pending: number;
-  idleTimer?: NodeJS.Timeout;
   frame?: { sequence: number; jpeg: Buffer; width: number; height: number };
   pointer?: BrowserPreviewFrame["pointer"];
 };
@@ -28,7 +26,6 @@ const previewActions = new Set(["open", "navigate", "back", "forward", "reload",
   "wait", "click", "move", "drag", "type", "fill", "check", "uncheck", "select-option", "scroll", "key",
   "webmcp-list", "webmcp-call", "webmcp-result", "dialog", "upload", "viewport", "viewport-reset", "zoom"]);
 const previewFrameInterval = 125;
-const previewIdleGrace = 1250;
 const previewLimit = 64;
 function previewText(text: unknown, limit: number): string | undefined {
   return typeof text === "string" ? text.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, limit) || undefined : undefined;
@@ -139,7 +136,7 @@ export class BrowserManager {
     const revision = ++this.previewRevision;
     if (!preview || preview.tab !== tab) {
       this.endPreview(owner, false);
-      preview = { id: String(revision), anchorToolCallId, tab, action, revision, pending: 0, suspended: false };
+      preview = { id: String(revision), anchorToolCallId, tab, action, revision, suspended: false };
       this.activePreviews.set(owner, preview);
       this.previews.set(preview.id, preview);
       if (this.previews.size > previewLimit) {
@@ -148,9 +145,6 @@ export class BrowserManager {
         if (oldest) this.previews.delete(oldest.id);
       }
     }
-    clearTimeout(preview.idleTimer);
-    preview.idleTimer = undefined;
-    preview.pending++;
     preview.revision = revision;
     preview.action = action;
     preview.label = previewText(params.label, 100);
@@ -162,27 +156,19 @@ export class BrowserManager {
     const owner = preview.tab.record.conversationId;
     if (this.activePreviews.get(owner) !== preview) return;
     preview.summary = previewText(summary, 120) ?? preview.summary;
-    if (--preview.pending === 0) {
-      preview.idleTimer = setTimeout(() => this.endPreview(owner), previewIdleGrace);
-      preview.idleTimer.unref?.();
-    }
   }
   private endPreview(owner: string, notify = true): void {
     const preview = this.activePreviews.get(owner);
     if (!preview) return;
-    clearTimeout(preview.idleTimer);
     this.activePreviews.delete(owner);
     preview.completedPage = this.previewPage(preview);
     preview.pointer = undefined;
     if (notify && owner === this.conversationId) this.publish();
   }
   observeAgentEvent(owner: string, event: Record<string, unknown>): void {
-    const preview = this.activePreviews.get(owner);
-    if (!preview) return;
-    const delta = event.assistantMessageEvent as { type?: string } | undefined;
-    if (event.type === "agent_settled" || event.type === "agent_start" || event.type === "desktop_history_rewound" ||
-      event.type === "message_update" && delta?.type === "text_start" ||
-      event.type === "tool_execution_start" && event.toolName !== "browser" && event.toolName !== "codemode" && !preview.pending) {
+    const delta = event.assistantMessageEvent as { type?: string; delta?: string } | undefined;
+    if (event.type === "agent_settled" || event.type === "desktop_history_rewound" ||
+      event.type === "message_update" && delta?.type === "text_delta" && delta.delta?.trim()) {
       this.endPreview(owner);
     }
   }

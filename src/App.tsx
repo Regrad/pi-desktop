@@ -1,3 +1,12 @@
+import { VirtualFilm } from "./VirtualFilm";
+import {
+  buildTranscriptDisplay, currentTranscriptFold, historyTimeline, isToolResult, mergeTranscriptMessages,
+  messageKey, messageWithoutToolCalls, resultMessagePayload, toolCallParts, transcriptBrowserAnchors, transcriptMarks, transcriptRowKey,
+  transcriptToolCalls, type ToolActivity, type TranscriptDisplayItem, type TranscriptTimelineItem,
+} from "./chat-transcript.js";
+import { createTranscriptTools, describeTranscriptFold, indexTranscriptTools } from "./transcript-tools.js";
+import { TranscriptFold } from "./TranscriptFold";
+import { parsedToolArguments, toolOutputText } from "./tool-output";
 import { t, getLocale, getLanguage, conversationTitle, setLanguage, useLanguage } from "./i18n";
 import { LanguageSettings } from "./LanguageSettings";
 import { AccessSelector, AccessApprovalCard } from "./AccessControls";
@@ -53,12 +62,11 @@ import {
   useCallback,
   useContext,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
-import type { ReactNode, RefObject, SetStateAction } from "react";
+import type { ReactNode, SetStateAction } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ChatCodeBlock, StreamingChatCodeBlock } from "./ChatCodeBlock";
@@ -98,7 +106,7 @@ import { BackgroundApps } from "./BackgroundApps";
 import { WebSearchSettingsPanel } from "./WebSearchSettings";
 import { indexWebCitations, WebCitations, WebSearchActivity } from "./WebSearchSources";
 import { remarkWebCitations } from "./web-citations";
-import { collectComfyMedia, collectAnswerMedia, answerCanPublishMedia } from "./comfy-images";
+import { collectComfyMedia } from "./comfy-images";
 import { ComfyMedia } from "./ComfyMedia";
 import { MediaLink, markdownMediaUrl } from "./MediaLink";
 import { PreviewImage } from "./ImagePreview";
@@ -107,7 +115,6 @@ import { viewedImages } from "./viewed-images";
 import { MaskEditor } from "./MaskEditor";
 import { quotedHistoryPrompt } from "./history-quotes";
 import { mergeAttachments } from "./drop-attachments";
-import { nestedToolActivities } from "./nested-tools";
 import { planIsWorking } from "../shared/plan-activity";
 import { composerAction } from "../shared/run-state";
 import { afterFirstPaint } from "./after-first-paint";
@@ -120,7 +127,6 @@ import type {
   ConfiguredModelInfo,
   ConfiguredModelServer,
   ConfiguredModelUpdate,
-  CompactionRecord,
   ConversationRecord,
   ConversationSnapshot,
   ExtensionState,
@@ -139,19 +145,6 @@ import type {
 } from "../shared/types";
 
 type JsonObject = Record<string, any>;
-
-interface ToolActivity {
-  id: string;
-  name: string;
-  parentToolCallId?: string;
-  args?: unknown;
-  partialArguments?: string;
-  result?: unknown;
-  running: boolean;
-  preparing?: boolean;
-  error?: boolean;
-  startedAt: number;
-}
 
 interface Notice {
   id: string;
@@ -184,61 +177,6 @@ interface ProjectMenuState {
   y: number;
 }
 
-type TranscriptTimelineItem =
-  | {
-      kind: "message";
-      message: JsonObject;
-      fragment?: "thinking" | "answer";
-      fragmentIndex?: number;
-      sourceMessage?: JsonObject;
-      historyActions?: boolean;
-      sourceIndex: number;
-      timestamp: number;
-      order: number;
-    }
-  | {
-      kind: "live-tool";
-      tool: ToolActivity;
-      sourceIndex: number;
-      timestamp: number;
-      order: number;
-    }
-  | {
-      kind: "extension";
-      entry: ConversationSnapshot["entries"][number];
-      sourceIndex: number;
-      timestamp: number;
-      order: number;
-    }
-  | {
-      kind: "compaction";
-      entry: ConversationSnapshot["entries"][number];
-      record?: CompactionRecord;
-      sourceIndex: number;
-      timestamp: number;
-      order: number;
-    };
-
-/**
- * Each visible assistant text ends the preceding process group. Later
- * thinking and tools start a new group below it.
- * Content fragments retain their original order, including while streaming.
- */
-type TranscriptDisplayItem =
-  | { display: "single"; item: TranscriptTimelineItem }
-  | { display: "browser"; id: string; anchor: TranscriptTimelineItem }
-  | {
-      display: "fold";
-      key: string;
-      process: TranscriptTimelineItem[];
-      answer?: TranscriptTimelineItem;
-    };
-
-type TranscriptProcessSection =
-  | { kind: "work"; items: TranscriptTimelineItem[] }
-  | { kind: "search"; calls: ToolActivity[] }
-  | { kind: "images"; id: string; images: ReturnType<typeof viewedImages> };
-
 const THINKING_LABELS: Record<ThinkingLevel, string> = {
   off: "Без рассуждений",
   minimal: "Минимально",
@@ -258,26 +196,6 @@ function chatDotClass(chat: ConversationRecord): string {
   return chat.resultUnseen ? "done" : "idle";
 }
 
-function messageKey(message: JsonObject, index: number): string {
-  if (typeof message.historyEntryId === "string") return `history:${message.historyEntryId}`;
-  // Several tool results can share a timestamp. Position in this session is
-  // part of the identity, not just a fallback for messages without a timestamp.
-  return `message:${index}:${String(message.id ?? message.timestamp ?? message.role)}`;
-}
-
-function historyMessageIdentity(message: JsonObject): string {
-  return JSON.stringify([message.role, transcriptTimestamp(message.timestamp, 0), message.toolCallId ?? message.tool_call_id ?? ""]);
-}
-
-function transcriptTimestamp(value: unknown, fallback: number): number {
-  if (typeof value === "number" && Number.isFinite(value)) return value;
-  if (typeof value === "string") {
-    const parsed = Date.parse(value);
-    if (Number.isFinite(parsed)) return parsed;
-  }
-  return fallback;
-}
-
 function messageText(message: JsonObject): string {
   if (typeof message.content === "string")
     return message.role === "user"
@@ -292,29 +210,6 @@ function messageText(message: JsonObject): string {
         : String(part.text ?? ""),
     )
     .join("\n");
-}
-
-function textFromResult(result: unknown): string {
-  if (!result || typeof result !== "object") return String(result ?? "");
-  const content = (result as JsonObject).content;
-  if (Array.isArray(content)) {
-    return content
-      .map((item) => {
-        if (item?.type === "text") return String(item.text ?? "");
-        if (item?.type === "image")
-          return t("[Изображение: {0}]", String(item.mimeType ?? "image"));
-        if (item?.type === "audio")
-          return t("[Аудио: {0}]", String(item.mimeType ?? "audio"));
-        if (item?.type === "resource_link")
-          return t("[Ресурс: {0}]", String(item.title ?? item.name ?? item.uri ?? t("ссылка")));
-        if (item?.type === "resource")
-          return t("[Встроенный ресурс: {0}]", String(item.resource?.uri ?? t("данные")));
-        return `[${String(item?.type ?? t("данные"))}]`;
-      })
-      .filter(Boolean)
-      .join("\n");
-  }
-  return JSON.stringify(result, null, 2);
 }
 
 function mediaSource(part: JsonObject): string | undefined {
@@ -393,309 +288,10 @@ interface MarkdownTreeNode {
   };
 }
 
-interface VirtualFilmLayout {
-  resetKey: string;
-  keys: string[];
-  heights: number[];
-  offsets: number[];
-  totalHeight: number;
-}
-
-interface VirtualFilmAnchor {
-  key: string;
-  offset: number;
-  stickToBottom: boolean;
-}
-
 // Стрелка «вниз» показывается, только когда до конца чата осталось больше
 // порога: он же отсекает кратковременные отставания автопрокрутки при стриминге.
 const SCROLL_HINT_THRESHOLD_PX = 120;
 const SCROLL_GLIDE_MS = 320;
-
-function filmScrollOffset(film: HTMLElement, scroll: HTMLElement): number {
-  return film.getBoundingClientRect().top - scroll.getBoundingClientRect().top
-    + scroll.scrollTop - scroll.clientTop;
-}
-
-function VirtualFilm<T>({
-  items,
-  itemKey,
-  renderItem,
-  resetKey,
-  scrollRef,
-  jump,
-  startAtBottom = false,
-  onViewportItem,
-}: {
-  items: T[];
-  itemKey: (item: T, index: number) => string;
-  renderItem: (item: T, index: number) => ReactNode;
-  resetKey: string;
-  scrollRef: RefObject<HTMLDivElement | null>;
-  jump?: { key: string };
-  startAtBottom?: boolean;
-  onViewportItem?: (item: T) => void;
-}) {
-  const filmRef = useRef<HTMLDivElement>(null);
-  const layoutRef = useRef<VirtualFilmLayout>({
-    resetKey: "",
-    keys: [],
-    heights: [],
-    offsets: [],
-    totalHeight: 0,
-  });
-  const resizeAnchorRef = useRef<VirtualFilmAnchor | null>(null);
-  const measurementFrameRef = useRef(0);
-  const [layoutRevision, setLayoutRevision] = useState(0);
-  const [range, setRange] = useState(() => ({ start: startAtBottom ? Math.max(0, items.length - 18) : 0, end: startAtBottom ? items.length : 18 }));
-  const lastJump = useRef<typeof jump>(undefined);
-
-  const readAnchor = (scroll: HTMLElement, film: HTMLElement, current: VirtualFilmLayout) => {
-    const viewport = Math.max(0, scroll.scrollTop - filmScrollOffset(film, scroll));
-    let low = 0;
-    let high = current.offsets.length;
-    while (low < high) {
-      const index = (low + high) >> 1;
-      if (current.offsets[index] + current.heights[index] <= viewport) low = index + 1;
-      else high = index;
-    }
-    const index = Math.min(low, current.keys.length - 1);
-    return { key: current.keys[index], index, offset: Math.max(0, viewport - current.offsets[index]),
-      stickToBottom: startAtBottom && scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight <= 24 };
-  };
-
-  useLayoutEffect(() => () => {
-    cancelAnimationFrame(measurementFrameRef.current);
-    measurementFrameRef.current = 0;
-  }, [resetKey]);
-
-  if (layoutRef.current.resetKey !== resetKey) {
-    layoutRef.current = {
-      resetKey,
-      keys: [],
-      heights: [],
-      offsets: [],
-      totalHeight: 0,
-    };
-  }
-
-  const layout = layoutRef.current;
-  {
-    const nextKeys = items.map(itemKey);
-    if (
-      nextKeys.length !== layout.keys.length ||
-      nextKeys.some((key, index) => key !== layout.keys[index])
-    ) {
-      const scroll = scrollRef.current;
-      const film = filmRef.current;
-      if (layout.keys.length && scroll && film && !resizeAnchorRef.current)
-        resizeAnchorRef.current = readAnchor(scroll, film, layout);
-      // Regrouping can replace an earlier row while the last key stays intact.
-      // A positional cache would then assign another message's height to it.
-      const heightsByKey = new Map(
-        layout.keys.map((key, index) => [key, layout.heights[index]]),
-      );
-      layout.keys = nextKeys;
-      layout.heights = nextKeys.map((key) => heightsByKey.get(key) ?? 120);
-      layout.offsets = [];
-      layout.totalHeight = 0;
-      layout.heights.forEach((height) => {
-        layout.offsets.push(layout.totalHeight);
-        layout.totalHeight += height;
-      });
-    }
-  }
-
-  const updateRange = useCallback(() => {
-    const scroll = scrollRef.current;
-    const film = filmRef.current;
-    if (!scroll || !film || items.length === 0) return;
-    const overscan = Math.max(700, scroll.clientHeight);
-    const filmTop = filmScrollOffset(film, scroll);
-    const viewportTop = Math.max(
-      0,
-      scroll.scrollTop - filmTop - overscan,
-    );
-    const viewportBottom =
-      scroll.scrollTop - filmTop + scroll.clientHeight + overscan;
-    const current = layoutRef.current;
-    const view = readAnchor(scroll, film, current);
-    const item = items[view.index];
-    if (item) onViewportItem?.(item);
-    let low = 0;
-    let high = current.offsets.length;
-    while (low < high) {
-      const middle = (low + high) >> 1;
-      if (current.offsets[middle] + current.heights[middle] < viewportTop)
-        low = middle + 1;
-      else high = middle;
-    }
-    const start = low;
-    low = start;
-    high = current.offsets.length;
-    while (low < high) {
-      const middle = (low + high) >> 1;
-      if (current.offsets[middle] <= viewportBottom) low = middle + 1;
-      else high = middle;
-    }
-    const end = Math.max(start, low);
-    setRange((value) =>
-      value.start === start && value.end === end ? value : { start, end },
-    );
-  }, [items, onViewportItem, scrollRef, startAtBottom]);
-
-  useLayoutEffect(() => {
-    const scroll = scrollRef.current;
-    if (scroll && startAtBottom) scroll.scrollTop = scroll.scrollHeight;
-  }, [resetKey]);
-
-  useLayoutEffect(() => {
-    const scroll = scrollRef.current;
-    const film = filmRef.current;
-    if (!scroll || !film) return;
-    const current = layoutRef.current;
-    const newJump = jump && lastJump.current !== jump ? jump : undefined;
-    const target = newJump ? current.keys.indexOf(newJump.key) : -1;
-    const anchor = resizeAnchorRef.current;
-    if (newJump?.key === "end") {
-      lastJump.current = jump;
-      scroll.scrollTop = scroll.scrollHeight;
-    } else if (target >= 0) {
-      lastJump.current = jump;
-      scroll.scrollTop = filmScrollOffset(film, scroll) + current.offsets[target];
-    } else if (anchor?.stickToBottom) {
-      scroll.scrollTop = scroll.scrollHeight;
-    } else if (anchor) {
-      const index = current.keys.indexOf(anchor.key);
-      if (index >= 0) {
-        const offset = Math.min(
-          anchor.offset,
-          Math.max(0, current.heights[index] - 1),
-        );
-        scroll.scrollTop = Math.max(
-          0,
-          filmScrollOffset(film, scroll) + current.offsets[index] + offset,
-        );
-      }
-    }
-    resizeAnchorRef.current = null;
-    updateRange();
-  }, [jump, layoutRevision, scrollRef, updateRange]);
-
-  useLayoutEffect(() => {
-    updateRange();
-    const scroll = scrollRef.current;
-    if (!scroll) return;
-    let frame = 0;
-    let measuredWidth = scroll.clientWidth;
-    const schedule = () => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(updateRange);
-    };
-    scroll.addEventListener("scroll", schedule, { passive: true });
-    const observer = new ResizeObserver(() => {
-      if (Math.abs(scroll.clientWidth - measuredWidth) > 1) {
-        measuredWidth = scroll.clientWidth;
-        const film = filmRef.current;
-        const current = layoutRef.current;
-        if (film && current.keys.length > 0) {
-          resizeAnchorRef.current = readAnchor(scroll, film, current);
-        }
-        setLayoutRevision(value => value + 1);
-      }
-      schedule();
-    });
-    observer.observe(scroll);
-    return () => {
-      cancelAnimationFrame(frame);
-      scroll.removeEventListener("scroll", schedule);
-      observer.disconnect();
-    };
-  }, [layoutRevision, scrollRef, updateRange]);
-
-  useLayoutEffect(() => {
-    const film = filmRef.current;
-    if (!film) return;
-    const measureRows = (rows: HTMLElement[]) => {
-      let changed = false;
-      const scroll = scrollRef.current;
-      const current = layoutRef.current;
-      let anchor: VirtualFilmAnchor | null = null;
-      if (scroll && current.keys.length > 0) anchor = readAnchor(scroll, film, current);
-      for (const row of rows) {
-        const index = Number(row.dataset.virtualIndex);
-        const nextHeight = row.getBoundingClientRect().height;
-        if (
-          !film.contains(row) ||
-          !Number.isInteger(index) ||
-          index < 0 ||
-          index >= current.keys.length ||
-          row.dataset.virtualKey !== current.keys[index] ||
-          Math.abs((current.heights[index] ?? 0) - nextHeight) < 0.5
-        )
-          continue;
-        const difference = nextHeight - current.heights[index];
-        current.heights[index] = nextHeight;
-        current.totalHeight += difference;
-        for (let next = index + 1; next < current.offsets.length; next += 1)
-          current.offsets[next] += difference;
-        changed = true;
-      }
-      if (changed) {
-        if (!resizeAnchorRef.current) resizeAnchorRef.current = anchor;
-        // A collapse can reveal many more rows to measure. Coalesce corrections
-        // instead of recursively committing once for each newly visible row.
-        if (!measurementFrameRef.current) {
-          measurementFrameRef.current = requestAnimationFrame(() => {
-            measurementFrameRef.current = 0;
-            setLayoutRevision((value) => value + 1);
-          });
-        }
-      }
-    };
-    const rows = [...film.querySelectorAll<HTMLElement>("[data-virtual-index]")];
-    // Measure replacements synchronously before paint, then watch async growth.
-    // Reattach after every commit: React may replace nodes without changing range.
-    measureRows(rows);
-    const observer = new ResizeObserver((entries) =>
-      measureRows(entries.map((entry) => entry.target as HTMLElement)),
-    );
-    rows.forEach((row) => observer.observe(row));
-    return () => observer.disconnect();
-  });
-
-  const visible: ReactNode[] = [];
-  const start = Math.min(range.start, Math.max(0, items.length - 1));
-  const end = Math.min(items.length, Math.max(start + 1, range.end));
-  for (
-    let index = start;
-    index < end;
-    index += 1
-  ) {
-    visible.push(
-      <div
-        className="virtual-film-frame"
-        data-virtual-index={index}
-        data-virtual-key={itemKey(items[index], index)}
-        key={itemKey(items[index], index)}
-      >
-        {renderItem(items[index], index)}
-      </div>,
-    );
-  }
-  return (
-    <div
-      className="virtual-film"
-      ref={filmRef}
-    >
-      <div className="virtual-film-spacer" aria-hidden="true"
-        style={{ height: `${layout.offsets[start] ?? 0}px` }} />
-      {visible}
-      <div className="virtual-film-spacer" aria-hidden="true"
-        style={{ height: `${Math.max(0, layout.totalHeight - (layout.offsets[end] ?? layout.totalHeight))}px` }} />
-    </div>
-  );
-}
 
 function createRevealTailPlugin(revealFrom: number): Plugin {
   return () => (tree) => {
@@ -927,281 +523,6 @@ function Markdown({ text }: { text: string }) {
       {text}
     </ReactMarkdown>
   );
-}
-
-function parsedToolArguments(value: unknown): JsonObject {
-  if (value && typeof value === "object" && !Array.isArray(value))
-    return value as JsonObject;
-  if (typeof value !== "string" || !value.trim()) return {};
-  try {
-    const parsed = JSON.parse(value);
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-      ? (parsed as JsonObject)
-      : {};
-  } catch {
-    return { input: value };
-  }
-}
-
-function toolCallParts(message: JsonObject): JsonObject[] {
-  if (!Array.isArray(message.content)) return [];
-  return message.content.filter(
-    (part: JsonObject) =>
-      part?.type === "toolCall" || part?.type === "tool_call",
-  );
-}
-
-function toolCallIdentifier(call: JsonObject, fallback: string): string {
-  return String(call.id ?? call.toolCallId ?? call.tool_call_id ?? fallback);
-}
-
-function toolResultIdentifier(message: JsonObject): string | undefined {
-  const id = message.toolCallId ?? message.tool_call_id ?? message.id;
-  return id === undefined ? undefined : String(id);
-}
-
-function messageWithoutToolCalls(message: JsonObject): JsonObject | undefined {
-  if (!Array.isArray(message.content)) return message;
-  const content = message.content.filter(
-    (part: JsonObject) =>
-      part?.type !== "toolCall" && part?.type !== "tool_call",
-  );
-  return content.length ? { ...message, content } : undefined;
-}
-
-function hasAnswerText(message: JsonObject): boolean {
-  if (typeof message.content === "string") return Boolean(message.content.trim());
-  if (!Array.isArray(message.content)) return false;
-  return message.content.some(
-    (part: JsonObject) =>
-      part?.type === "text" && String(part.text ?? "").trim(),
-  );
-}
-
-function placeLiveTools(
-  items: TranscriptTimelineItem[], tools: ToolActivity[], backedIds: ReadonlySet<string>, sourceIndex: number,
-): TranscriptTimelineItem[] {
-  const pending = tools.filter(tool => tool.name !== "request_changes" && !backedIds.has(tool.id));
-  if (!pending.length) return items;
-  return [...items, ...pending.map((tool, index): TranscriptTimelineItem => ({
-    kind: "live-tool", tool, sourceIndex, timestamp: tool.startedAt, order: Number.MAX_SAFE_INTEGER - pending.length + index,
-  }))].sort((left, right) => left.timestamp - right.timestamp || left.order - right.order);
-}
-
-function transcriptFoldKey(items: TranscriptTimelineItem[]): string {
-  // A fold is identified by its first working item. Deriving the identity from a
-  // tool call is unsafe: the call and its result are separate messages, and an
-  // interleaving message can split them across two folds that would share a key.
-  // The virtual film caches row heights and the scroll anchor by key, and React
-  // keeps a stale node for a duplicated sibling key, so one search repeated down
-  // the transcript. The note lives inside the body on purpose: tests slice these
-  // helpers by their `function` declarations, and a trailing comment before the
-  // next declaration ends up inside the previous slice.
-  const first = items.find((item) => item.kind === "message") ?? items[0];
-  if (first?.kind === "message")
-    return `fold:${messageKey(first.message, first.sourceIndex)}:${first.fragmentIndex ?? "whole"}`;
-  if (first?.kind === "live-tool") return `fold:live-tool:${first.tool.id}`;
-  return `fold:${first?.entry.id ?? `${first?.kind}-${first?.sourceIndex}`}`;
-}
-
-function splitAssistantTimelineItem(item: TranscriptTimelineItem): TranscriptTimelineItem[] {
-  if (item.kind !== "message" || item.message.role !== "assistant") return [item];
-  const content: JsonObject[] = Array.isArray(item.message.content)
-    ? item.message.content
-    : [];
-  const groups: { process: boolean; index: number; content: JsonObject[] }[] = [];
-  content.forEach((part, index) => {
-    if (["toolCall", "tool_call"].includes(String(part?.type)) && part.name === "request_changes") return;
-    const process = ["thinking", "toolCall", "tool_call"].includes(String(part?.type));
-    const previous = groups[groups.length - 1];
-    if (previous?.process === process) previous.content.push(part);
-    else groups.push({ process, index, content: [part] });
-  });
-  if (!groups.length) return content.length ? [] : [item];
-  if (groups.length < 2) return groups[0].content.length === content.length ? [item] : [{
-    ...item, sourceMessage: item.sourceMessage ?? item.message,
-    message: { ...item.message, content: groups[0].content },
-  }];
-  const lastAnswer = groups.reduce((last, group, index) => !group.process &&
-    hasAnswerText({ content: group.content }) ? index : last, -1);
-  return groups.map((group, index) => ({
-    ...item,
-    fragment: group.process ? "thinking" : "answer",
-    fragmentIndex: group.index,
-    sourceMessage: item.message,
-    historyActions: index === lastAnswer,
-    message: { ...item.message, content: group.content },
-  }));
-}
-
-function buildTranscriptDisplay(
-  items: TranscriptTimelineItem[],
-  inspected: ReadonlyMap<string, ReturnType<typeof viewedImages>> = new Map(),
-  browserAnchors: ReadonlyMap<string, string[]> = new Map(),
-): TranscriptDisplayItem[] {
-  const result: TranscriptDisplayItem[] = [];
-  const placedPreviews = new Set<string>();
-  let buffer: TranscriptTimelineItem[] = [];
-  // Keep work around search and inspection in one fold even before an answer.
-  const hasVisibleResult = () => buffer.some((item) => item.kind === "message" && (
-    toolCallParts(item.message).some((call) => call.name === "web_search") ||
-    item.message.toolName === "web_search" ||
-    (["toolResult", "tool"].includes(item.message.role) &&
-      inspected.has(toolResultIdentifier(item.message) ?? messageKey(item.message, item.sourceIndex)))
-  ));
-  const flush = (beforePreview = false) => {
-    if (buffer.length && (beforePreview || hasVisibleResult())) result.push({ display: "fold", key: transcriptFoldKey(buffer), process: buffer });
-    else for (const item of buffer) result.push({ display: "single", item });
-    buffer = [];
-  };
-  const placePreviews = (item: TranscriptTimelineItem, toolIds: string[]) => {
-    for (const toolId of toolIds) for (const id of browserAnchors.get(toolId) ?? []) {
-      if (placedPreviews.has(id)) continue;
-      flush(true);
-      placedPreviews.add(id);
-      result.push({ display: "browser", id, anchor: item });
-    }
-  };
-  for (const item of items.flatMap(splitAssistantTimelineItem)) {
-    if (item.kind === "compaction" || item.kind === "live-tool") {
-      flush();
-      result.push({ display: "single", item });
-      if (item.kind === "live-tool") placePreviews(item, [item.tool.id]);
-      continue;
-    }
-    if (item.kind === "extension") {
-      buffer.push(item);
-      continue;
-    }
-    const role = String(item.message.role ?? "");
-    if (role === "custom" && item.message.display === false) continue;
-    if (role !== "assistant") {
-      if (role === "toolResult" || role === "tool") {
-        if ((item.message.toolName ?? item.message.name) === "request_changes") continue;
-        buffer.push(item);
-        const toolId = toolResultIdentifier(item.message);
-        if (toolId) placePreviews(item, [toolId]);
-        continue;
-      }
-      flush();
-      result.push({ display: "single", item });
-      continue;
-    }
-    if (!hasAnswerText(item.message)) {
-      buffer.push(item);
-      if (browserAnchors.size) placePreviews(item, toolCallParts(item.message).map((call, index) =>
-        toolCallIdentifier(call, `${messageKey(item.message, item.sourceIndex)}-${index}`)));
-      continue;
-    }
-    if (buffer.length) {
-      result.push({
-        display: "fold",
-        key: transcriptFoldKey(buffer),
-        process: buffer.slice(),
-        answer: item,
-      });
-    } else {
-      result.push({ display: "single", item });
-    }
-    buffer = [];
-  }
-  flush();
-  return result;
-}
-
-function groupToolProcess(
-  items: TranscriptTimelineItem[],
-  webTools: ReadonlyMap<string, ToolActivity>,
-  nestedSearches: ReadonlyMap<string, ToolActivity[]>,
-  inspected: ReadonlyMap<string, ReturnType<typeof viewedImages>> = new Map(),
-): TranscriptProcessSection[] {
-  const sections: TranscriptProcessSection[] = [];
-  const placed = new Set<string>();
-  const addWork = (item: TranscriptTimelineItem) => {
-    const last = sections.at(-1);
-    if (last?.kind === "work") last.items.push(item);
-    else sections.push({ kind: "work", items: [item] });
-  };
-  const addSearch = (tool: ToolActivity) => {
-    if (placed.has(tool.id)) return;
-    placed.add(tool.id);
-    const last = sections.at(-1);
-    if (last?.kind === "search") last.calls.push(tool);
-    else sections.push({ kind: "search", calls: [tool] });
-  };
-  for (const item of items) {
-    if (item.kind !== "message") {
-      addWork(item);
-      continue;
-    }
-    const { message, sourceIndex } = item;
-    const key = messageKey(message, sourceIndex);
-    if (message.role === "toolResult" || message.role === "tool") {
-      const id = toolResultIdentifier(message) ?? key;
-      const tool = webTools.get(id);
-      const images = inspected.get(id);
-      if (tool) addSearch(tool);
-      else if (images) {
-        if (placed.has(id)) continue;
-        placed.add(id);
-        const last = sections.at(-1);
-        if (last?.kind === "images") last.images.push(...images);
-        else sections.push({ kind: "images", id, images: [...images] });
-      }
-      else addWork(item);
-      continue;
-    }
-    const idAt = (call: JsonObject, index: number) => toolCallIdentifier(call, `${key}-${index}`);
-    if (!toolCallParts(message).some((call, index) => webTools.has(idAt(call, index)) || nestedSearches.has(idAt(call, index)))) {
-      addWork(item);
-      continue;
-    }
-    let work: JsonObject[] = [];
-    let start = 0;
-    let callIndex = 0;
-    const flush = () => {
-      if (!work.length) return;
-      addWork({ ...item, sourceMessage: item.sourceMessage ?? message,
-        fragmentIndex: (item.fragmentIndex ?? 0) + start, message: { ...message, content: work } });
-      work = [];
-    };
-    const push = (part: JsonObject, index: number) => {
-      if (!work.length) start = index;
-      work.push(part);
-    };
-    (message.content as JsonObject[]).forEach((part, index) => {
-      if (part?.type !== "toolCall" && part?.type !== "tool_call") {
-        push(part, index);
-        return;
-      }
-      const id = idAt(part, callIndex++);
-      const direct = webTools.get(id);
-      const nested = nestedSearches.get(id);
-      if (!direct) push({ ...part, id }, index);
-      if (!direct && !nested) return;
-      flush();
-      if (direct) addSearch(direct);
-      nested?.forEach(addSearch);
-    });
-    flush();
-  }
-  return sections;
-}
-
-function resultMessagePayload(message: JsonObject): JsonObject {
-  return {
-    content: Array.isArray(message.content)
-      ? message.content
-      : typeof message.content === "string"
-        ? [{ type: "text", text: message.content }]
-        : [],
-    details: message.details,
-    isError: Boolean(message.isError),
-  };
-}
-
-function toolOutputText(result: unknown): string {
-  return textFromResult(result).replace(/\r\n/g, "\n").trimEnd();
 }
 
 function partialJsonStringValues(
@@ -3715,20 +3036,24 @@ export default function App() {
   >([]);
   const [activeProjectId, setActiveProjectId] = useState<string>();
   const [activeConversationId, setActiveConversationId] = useState<string>();
-  const [browserPreviews, setBrowserPreviews] = useState<BrowserPreviewActivity[]>([]);
+  const [browserPreviews, setBrowserPreviews] = useState<{
+    active?: BrowserPreviewActivity;
+    completed: BrowserPreviewActivity[];
+  }>({ completed: [] });
   const [collapsedBrowserPreview, setCollapsedBrowserPreview] = useState<string>();
-  const [visibleBrowserPreview, setVisibleBrowserPreview] = useState<string>();
-  const reportBrowserPreviewVisibility = useCallback((id: string, visible: boolean) =>
-    setVisibleBrowserPreview(current => visible ? id : current === id ? undefined : current), []);
   useEffect(() => {
     if (window.piDesktop.webClient || !window.piDesktop.browserPreviewFrame) return;
-    return window.piDesktop.onBrowserChanged(({ previews = [] }) => setBrowserPreviews(current =>
-      current.length === previews.length && previews.every((preview, index) => {
-        const previous = current[index];
-        return previous.id === preview.id && previous.revision === preview.revision && previous.active === preview.active &&
-          previous.title === preview.title && previous.domain === preview.domain && previous.panelVisible === preview.panelVisible &&
-          previous.summary === preview.summary;
-      }) ? current : previews));
+    return window.piDesktop.onBrowserChanged(({ previews = [] }) => setBrowserPreviews(current => {
+      const live = previews.find(preview => preview.active);
+      const previous = current.active;
+      const active = previous?.id === live?.id && previous?.revision === live?.revision &&
+        previous?.title === live?.title && previous?.domain === live?.domain && previous?.panelVisible === live?.panelVisible ? previous : live;
+      const history = previews.filter(preview => !preview.active);
+      const completed = current.completed.length === history.length && history.every((preview, index) =>
+        current.completed[index].id === preview.id && current.completed[index].revision === preview.revision)
+        ? current.completed : history;
+      return active === previous && completed === current.completed ? current : { active, completed };
+    }));
   }, []);
   const [snapshot, setSnapshot] = useState<ConversationSnapshot>();
   const [runControlPending, setRunControlPending] = useState<string>();
@@ -5731,74 +5056,8 @@ export default function App() {
       );
     }
   };
-  const displayMessages = useMemo<JsonObject[]>(() => {
-    if (!historyPage) return messages;
-    const stored = historyPage.rows.flatMap<JsonObject>(row => row.message ? [{ ...row.message, historyEntryId: row.id, historyPosition: row.position, historyEditable: row.editable }] : []);
-    if (readingHistory) return stored;
-    const boundary = stored.reduce((latest, message) => Math.max(latest, transcriptTimestamp(message.timestamp, 0)), 0);
-    const seen = new Set(stored.map(historyMessageIdentity));
-    return [...stored, ...messages.filter(message => !["system", "compactionSummary", "branchSummary"].includes(message.role) &&
-      transcriptTimestamp(message.timestamp, Number.MAX_SAFE_INTEGER) >= boundary && !seen.has(historyMessageIdentity(message)))];
-  }, [historyPage, messages, readingHistory]);
-  const historicalTranscriptItems = useMemo(() => {
-    const storedEntries = historyPage?.rows.flatMap(row => row.entry ? [{ ...row.entry, historyPosition: row.position }] : []) ?? [];
-    const known = new Set(storedEntries.map(entry => entry.id));
-    const visibleEntries = [
-      ...storedEntries,
-      ...(readingHistory ? [] : (snapshot?.entries ?? []).filter(entry => !known.has(entry.id) &&
-        (!historyPage || transcriptTimestamp(entry.timestamp, 0) > transcriptTimestamp(historyPage.rows.at(-1)?.entry?.timestamp ?? historyPage.rows.at(-1)?.message?.timestamp, 0)))),
-    ];
-    const visibleExtensionEntries = visibleEntries.filter(
-      (entry) => entry.renderedLines?.length,
-    );
-    const compactionEntries = visibleEntries.filter(
-      (entry) => entry.type === "compaction",
-    );
-    return [
-      ...displayMessages.map(
-        (message, sourceIndex): TranscriptTimelineItem => ({
-          kind: "message",
-          message,
-          sourceIndex,
-          timestamp: transcriptTimestamp(
-            message.timestamp,
-            Number.MAX_SAFE_INTEGER - 100_000 + sourceIndex,
-          ),
-          order: sourceIndex * 2,
-        }),
-      ),
-      ...visibleExtensionEntries.map(
-        (entry, sourceIndex): TranscriptTimelineItem => ({
-          kind: "extension",
-          entry,
-          sourceIndex,
-          timestamp: transcriptTimestamp(
-            entry.timestamp,
-            Number.MAX_SAFE_INTEGER - 50_000 + sourceIndex,
-          ),
-          order: sourceIndex * 2 + 1,
-        }),
-      ),
-      ...compactionEntries.map(
-        (entry, sourceIndex): TranscriptTimelineItem => ({
-          kind: "compaction",
-          entry,
-          record: snapshot?.compactions.find(
-            (record) => record.entryId === entry.id,
-          ),
-          sourceIndex,
-          timestamp: transcriptTimestamp(
-            entry.timestamp,
-            Number.MAX_SAFE_INTEGER - 25_000 + sourceIndex,
-          ),
-          order: sourceIndex * 2 + 2,
-        }),
-      ),
-    ].sort(
-      (left, right) =>
-        left.timestamp - right.timestamp || left.order - right.order,
-    );
-  }, [displayMessages, historyPage, readingHistory, snapshot?.entries, snapshot?.compactions]);
+  const displayMessages = useMemo(() => mergeTranscriptMessages(messages, historyPage, readingHistory), [historyPage, messages, readingHistory]);
+  const historicalTranscriptItems = useMemo(() => historyTimeline(displayMessages, historyPage, readingHistory, snapshot?.entries, snapshot?.compactions), [displayMessages, historyPage, readingHistory, snapshot?.entries, snapshot?.compactions]);
   const slashQuery =
     input.startsWith("/") && !input.includes(" ")
       ? input.slice(1).toLocaleLowerCase()
@@ -5811,76 +5070,19 @@ export default function App() {
             command.name.toLocaleLowerCase().includes(slashQuery),
           )
           .slice(0, 10);
-  const historicalToolIndex = useMemo(() => {
-    const results = new Map<string, JsonObject>();
-    const calls = new Set<string>();
-    displayMessages.forEach((message, messageIndex) => {
-      if (message.role === "toolResult" || message.role === "tool") {
-        const id = toolResultIdentifier(message);
-        if (id) results.set(id, message);
-      }
-      toolCallParts(message).forEach((call, callIndex) => {
-        calls.add(
-          toolCallIdentifier(call, `message-${messageIndex}-tool-${callIndex}`),
-        );
-      });
-    });
-    return { results, calls };
-  }, [displayMessages]);
+  const historicalToolIndex = useMemo(() => indexTranscriptTools(displayMessages), [displayMessages]);
   const webCitationSources = useMemo(() => indexWebCitations([
     ...Array.from(historicalToolIndex.results.values(), message => ({
       name: String(message.toolName ?? message.name ?? ""), result: resultMessagePayload(message),
     })),
     ...Object.values(tools),
   ]), [historicalToolIndex, tools]);
-  const streamingToolIds = useMemo(() => new Set(streamingMessage && !readingHistory
-    ? toolCallParts(streamingMessage).map((call, index) => toolCallIdentifier(call, `message-${displayMessages.length}-tool-${index}`))
-    : []), [streamingMessage, readingHistory, displayMessages.length]);
-  const hasTranscriptTool = (id: string): boolean =>
-    historicalToolIndex.calls.has(id) || streamingToolIds.has(id);
-  const buildToolActivity = (
-    call: JsonObject,
-    fallbackId: string,
-  ): ToolActivity => {
-    const id = toolCallIdentifier(call, fallbackId);
-    const live = tools[id];
-    const persisted = historicalToolIndex.results.get(id);
-    return {
-      id,
-      name: String(
-        call.name && call.name !== t("Инструмент")
-          ? call.name
-          : (live?.name ?? persisted?.toolName ?? t("Инструмент")),
-      ),
-      args: call.arguments ?? call.args ?? live?.args,
-      partialArguments:
-        typeof call.partialArguments === "string"
-          ? call.partialArguments
-          : undefined,
-      result: persisted ? resultMessagePayload(persisted) : live?.result,
-      running: live?.running ?? false,
-      preparing: !live && !persisted && working,
-      error: persisted ? Boolean(persisted.isError) : live?.error,
-      startedAt: live?.startedAt ?? 0,
-    };
-  };
-  const nestedFor = (id: string) => nestedToolActivities(id, tools, historicalToolIndex.results);
-  const transcriptItems = useMemo(() => {
-    if (readingHistory) return historicalTranscriptItems;
-    const liveTools = Object.values(tools);
-    let items = historicalTranscriptItems;
-    if (liveTools.length) {
-      const callIds = new Set([...historicalToolIndex.calls, ...streamingToolIds]);
-      const backedIds = new Set([...callIds, ...historicalToolIndex.results.keys()]);
-      for (const id of callIds) {
-        for (const child of nestedToolActivities(id, tools, historicalToolIndex.results)) backedIds.add(child.id);
-      }
-      items = placeLiveTools(items, liveTools, backedIds, displayMessages.length);
-    }
-    if (!streamingMessage) return items;
-    return [...items, { kind: "message", message: streamingMessage, sourceIndex: displayMessages.length,
-      timestamp: Number.MAX_SAFE_INTEGER, order: Number.MAX_SAFE_INTEGER } satisfies TranscriptTimelineItem];
-  }, [historicalTranscriptItems, historicalToolIndex, tools, streamingMessage, streamingToolIds, displayMessages.length, readingHistory]);
+  const defaultToolName = t("Инструмент");
+  const transcriptTools = useMemo(() => createTranscriptTools(
+    historicalToolIndex, readingHistory ? {} : tools, readingHistory ? null : streamingMessage,
+    displayMessages.length, working && !readingHistory, defaultToolName,
+  ), [historicalToolIndex, tools, streamingMessage, displayMessages.length, working, readingHistory, defaultToolName]);
+  const transcriptItems = useMemo(() => transcriptTools.timeline(historicalTranscriptItems), [historicalTranscriptItems, transcriptTools]);
   const runningTool = Object.values(tools).find((tool) => tool.running && tool.name !== "request_changes");
   const streamingParts = Array.isArray(streamingMessage?.content)
     ? (streamingMessage.content as JsonObject[])
@@ -5902,16 +5104,13 @@ export default function App() {
         : hasStreamingThinking
           ? hiddenThinkingLabel || t("Модель размышляет…")
           : t("Модель работает…");
-  const transcriptItemKey = (
-    item: TranscriptTimelineItem,
-    index: number,
-  ): string => {
-    if (item.kind === "message")
-      return `${messageKey(item.message, item.sourceIndex)}:${item.fragment ?? "whole"}${item.fragmentIndex === undefined ? "" : `:${item.fragmentIndex}`}`;
-    if (item.kind === "live-tool") return `live-tool:${item.tool.id}`;
-    return String(item.entry.id ?? `${item.kind}-${item.sourceIndex}-${index}`);
-  };
+  const browserCards = useMemo(() => new Map(browserPreviews.completed.filter(preview => preview.conversationId === activeConversationId)
+    .map(preview => [preview.id, preview])), [browserPreviews.completed, activeConversationId]);
   const renderTranscriptItem = (item: TranscriptTimelineItem, published?: ReadonlySet<string>, answerMedia?: Record<string, unknown>[], promoted?: ReadonlyMap<string, ToolActivity>): ReactNode => {
+    if (item.kind === "browser") {
+      const activity = browserCards.get(item.id);
+      return activity && <BrowserPreview activity={activity} />;
+    }
     if (item.kind === "live-tool") {
       const images = item.tool.running || item.tool.error ? [] : viewedImages(item.tool.name, item.tool.result);
       return <>
@@ -5948,25 +5147,13 @@ export default function App() {
     }
     const { message, sourceIndex: index } = item;
     if (message.role === "custom" && message.display === false) return null;
-    if (message.role === "toolResult" || message.role === "tool") {
-      const id = toolResultIdentifier(message);
-      if ((id && hasTranscriptTool(id)) || promoted?.has(id ?? messageKey(message, index))) return null;
-      return (
-        <ToolCard
-          hideMedia={published?.has(id ?? messageKey(message, index))}
-          tool={{
-            id: id ?? messageKey(message, index),
-            name: String(message.toolName ?? message.name ?? t("Инструмент")),
-            result: resultMessagePayload(message),
-            running: false,
-            error: Boolean(message.isError),
-            startedAt: 0,
-          }}
-        />
-      );
+    if (isToolResult(message)) {
+      const tool = transcriptTools.resultActivity(message, index);
+      if (transcriptTools.hasCall(tool.id) || promoted?.has(tool.id)) return null;
+      return <ToolCard tool={tool} hideMedia={published?.has(tool.id)} />;
     }
     const visibleMessage = messageWithoutToolCalls(message);
-    const calls = toolCallParts(message);
+    const calls = transcriptToolCalls(item);
     const originalMessage = item.sourceMessage ?? message;
     const isStreamingMessage = originalMessage === streamingMessage;
     const entryId = message.historyEntryId;
@@ -6012,213 +5199,48 @@ export default function App() {
             )}
           </article>
         )}
-        {calls.map((call, callIndex) => {
-          const fallbackId = `${messageKey(message, index)}-${callIndex}`;
-          const id = toolCallIdentifier(call, fallbackId);
+        {calls.map(({ call, id }) => {
           return <Fragment key={id}>
-            {!promoted?.has(id) && <ToolCard hideMedia={published?.has(id)} hideViewedImages={inspectionResults.has(id)} tool={buildToolActivity(call, fallbackId)} />}
-            {nestedFor(id).filter(child => !promoted?.has(child.id)).map(child => <ToolCard key={child.id} tool={child} />)}
+            {!promoted?.has(id) && <ToolCard hideMedia={published?.has(id)} hideViewedImages={inspectionResults.has(id)} tool={transcriptTools.callActivity(call, id)} />}
+            {transcriptTools.nested(id).filter(child => !promoted?.has(child.id)).map(child => <ToolCard key={child.id} tool={child} />)}
           </Fragment>;
         })}
       </>
     );
   };
 
-  const inspectionResults = useMemo(() => {
-    const results = new Map<string, ReturnType<typeof viewedImages>>();
-    for (const [index, message] of displayMessages.entries()) {
-      if (message.role !== "toolResult" && message.role !== "tool") continue;
-      const images = viewedImages(String(message.toolName ?? message.name ?? ""), message);
-      if (images.length) results.set(toolResultIdentifier(message) ?? messageKey(message, index), images);
-    }
-    return results;
-  }, [displayMessages]);
-  const browserCards = useMemo(() => new Map(browserPreviews.filter(preview => preview.conversationId === activeConversationId)
-    .map(preview => [preview.id, preview])), [browserPreviews, activeConversationId]);
-  const browserAnchors = useMemo(() => {
-    const anchors = new Map<string, string[]>();
-    for (const { id, anchorToolCallId } of browserCards.values()) {
-      const ids = anchors.get(anchorToolCallId);
-      if (ids) ids.push(id);
-      else anchors.set(anchorToolCallId, [id]);
-    }
-    return anchors;
-  }, [browserCards]);
+  const inspectionResults = historicalToolIndex.inspections;
+  const activeBrowser = browserPreviews.active?.conversationId === activeConversationId ? browserPreviews.active : undefined;
+  const liveBrowser = activeBrowser?.panelVisible ? undefined : activeBrowser;
+  const displayedPlanning = planningOpen ? planning : undefined;
+  const displayedNotebook = notebookOpen && !planningOpen ? snapshot : undefined;
+  const checklistChat = !planMode && !notebookOpen && !planningOpen && snapshot?.conversation.plan?.steps.length
+    ? snapshot.conversation : undefined;
+  const browserAnchors = useMemo(() => transcriptBrowserAnchors(browserCards.values()), [browserCards]);
   const transcriptDisplay = useMemo(
     () => buildTranscriptDisplay(transcriptItems, inspectionResults, browserAnchors),
     [transcriptItems, inspectionResults, browserAnchors],
   );
-  const markList = useMemo(() => {
-    const persisted = historyPage?.marks ?? [];
-    const live = displayMessages.flatMap((message, index) => message.role === "user" && !message.historyEntryId ? [{
-      id: messageKey(message, index), position: (historyPage?.total ?? 0) + index,
-      timestamp: transcriptTimestamp(message.timestamp, 0),
-    }] : []);
-    const marks = [...persisted, ...live];
-    return marks.length <= 52 ? marks : Array.from({ length: 52 }, (_, index) => marks[Math.round(index * (marks.length - 1) / 51)]);
-  }, [displayMessages, historyPage]);
-  const showTimeline = markList.length > 1 || Boolean(historyPage?.before || historyPage?.after);
+  const markList = useMemo(() => transcriptMarks(displayMessages, historyPage), [displayMessages, historyPage]);
+  const showTimeline = markList.length > 0 || Boolean(historyPage?.before || historyPage?.after);
   const reportTranscriptPosition = useCallback((display: TranscriptDisplayItem) => {
-    const item = display.display === "single" ? display.item : display.display === "browser" ? display.anchor : display.process[0];
+    const item = display.display === "single" ? display.item : display.process[0];
     const known = item.kind === "message" ? item.message.historyPosition
-      : item.kind === "live-tool" ? undefined : item.entry.historyPosition;
+      : item.kind === "extension" || item.kind === "compaction" ? item.entry.historyPosition : undefined;
     setHistoryPosition(typeof known === "number" ? known : (historyPage?.total ?? 0) + item.sourceIndex);
   }, [historyPage?.total]);
   const currentTurnStart = displayMessages.reduce((last, message, index) => message.role === "user" ? index : last, -1);
-  const hiddenLiveBrowser = !readingHistory && browserPreviews.find(preview => preview.conversationId === activeConversationId &&
-    preview.active && !preview.panelVisible && preview.id !== visibleBrowserPreview &&
-    transcriptDisplay.some(display => display.display === "browser" && display.id === preview.id));
-  const [processFoldOverrides, setProcessFoldOverrides] = useState<ReadonlyMap<string, boolean>>(
-    () => new Map(),
-  );
-  const displayItemKey = (display: TranscriptDisplayItem): string =>
-    display.display === "single"
-      ? transcriptItemKey(display.item, 0)
-      : display.display === "browser" ? `browser:${display.id}` : display.key;
-  const foldStats = (process: TranscriptTimelineItem[], promoted: ReadonlyMap<string, ToolActivity>) => {
-    let calls = 0;
-    let errors = 0;
-    let thinking = false;
-    for (const item of process) {
-      if (item.kind !== "message") continue;
-      if (item.message.role === "toolResult" || item.message.role === "tool") {
-        const id = toolResultIdentifier(item.message);
-        if ((!id || !hasTranscriptTool(id)) && !promoted.has(id ?? messageKey(item.message, item.sourceIndex))) {
-          calls += 1;
-          if (item.message.isError) errors += 1;
-        }
-        continue;
-      }
-      const content: JsonObject[] = Array.isArray(item.message.content)
-        ? item.message.content
-        : [];
-      if (
-        content.some(
-          (part) =>
-            part?.type === "thinking" &&
-            String(part.thinking ?? part.text ?? "").trim(),
-        )
-      )
-        thinking = true;
-      toolCallParts(item.message).forEach((call, callIndex) => {
-        const id = toolCallIdentifier(
-          call,
-          `${messageKey(item.message, item.sourceIndex)}-${callIndex}`,
-        );
-        if (promoted.has(id)) return;
-        calls += 1;
-        const persisted = historicalToolIndex.results.get(id);
-        const nested = nestedFor(id).filter(tool => !promoted.has(tool.id) && tool.name !== "request_changes");
-        calls += nested.length;
-        errors += nested.filter(tool => tool.error).length;
-        if (persisted) {
-          if (persisted.isError) errors += 1;
-        } else if (tools[id]?.error) errors += 1;
-      });
-    }
-    return { calls, errors, thinking };
-  };
+  const activeFold = currentTranscriptFold(transcriptDisplay, working, readingHistory);
+  const [processFoldOverrides, setProcessFoldOverrides] = useState<ReadonlyMap<string, boolean>>(() => new Map());
+  const scopedFoldKey = (key: string) => `${activeConversationId}:${key}`;
   const renderDisplayItem = (display: TranscriptDisplayItem): ReactNode => {
     if (display.display === "single") return renderTranscriptItem(display.item);
-    if (display.display === "browser") {
-      const activity = browserCards.get(display.id);
-      return activity && <BrowserPreview activity={activity} expanded={collapsedBrowserPreview !== activity.id}
-        onVisibility={reportBrowserPreviewVisibility}
-        onToggle={() => setCollapsedBrowserPreview(current => current === activity.id ? undefined : activity.id)} />;
-    }
-    const imageTools: { id: string; name: string; result?: unknown; args?: unknown }[] = [];
-    const webTools = new Map<string, ToolActivity>();
-    const nestedSearches = new Map<string, ToolActivity[]>();
-    // A finished search is reported by the fold that holds its result. A fold
-    // holding only the call shows that call as an ordinary tool instead of
-    // drawing the same research plate a second time.
-    const finishedSearches = new Set<string>();
-    for (const item of display.process) {
-      if (item.kind !== "message") continue;
-      const message = item.message;
-      if ((message.role === "toolResult" || message.role === "tool") &&
-        String(message.toolName ?? message.name ?? "") === "web_search") {
-        const id = toolResultIdentifier(message);
-        if (id) finishedSearches.add(id);
-      }
-    }
-    for (const item of display.process) {
-      if (item.kind !== "message") continue;
-      const message = item.message;
-      toolCallParts(message).forEach((call, index) => {
-        const tool = buildToolActivity(call, `${messageKey(message, item.sourceIndex)}-${index}`);
-        imageTools.push(tool);
-        if (tool.name === "web_search" && (finishedSearches.has(tool.id) || tool.running)) webTools.set(tool.id, tool);
-        const nested = nestedFor(tool.id).filter(child => child.name === "web_search");
-        if (nested.length) nestedSearches.set(tool.id, nested);
-        for (const child of nested) webTools.set(child.id, child);
-      });
-      if (message.role === "toolResult" || message.role === "tool") {
-        const id = toolResultIdentifier(message) ?? messageKey(message, item.sourceIndex);
-        const name = String(message.toolName ?? message.name ?? tools[id]?.name ?? "");
-        const result = resultMessagePayload(message);
-        imageTools.push({ id, name, result, args: tools[id]?.args });
-        if (name === "web_search" && !webTools.has(id)) {
-          webTools.set(id, { id, name, result, args: tools[id]?.args, running: false, startedAt: 0, error: Boolean(message.isError) });
-        }
-      }
-    }
-    const answer = display.answer;
-    const answerMessage = answer?.kind === "message" ? answer.message : undefined;
-    const answerComplete = answerCanPublishMedia({
-      streaming: answer?.kind === "message" && (answer.sourceMessage ?? answerMessage) === streamingMessage,
-      working,
-      currentTurn: Boolean(answer && answer.sourceIndex >= currentTurnStart),
-      stopReason: answerMessage?.stopReason,
-    });
-    const published = collectAnswerMedia(imageTools, answerComplete, answerMessage ? messageText(answerMessage) : "");
-    const sections = groupToolProcess(display.process, webTools, nestedSearches, inspectionResults);
-    const hasVisibleResult = sections.some(section => section.kind !== "work");
-    const renderWork = (items: TranscriptTimelineItem[], key: string) => {
-      if (!items.length) return null;
-      const { calls, errors, thinking } = foldStats(items, webTools);
-      const showFold = !hasVisibleResult || calls > 0 || thinking ||
-        items.some(item => item.kind !== "message" || item.message.role === "custom");
-      if (!showFold) return null;
-      const activeThinking = !answer && thinking && working && !readingHistory && items[0].sourceIndex >= currentTurnStart;
-      const expanded = processFoldOverrides.get(key) ?? activeThinking;
-      const label = thinking && calls ? t("Размышления и инструменты")
-        : thinking ? t("Размышления") : calls ? t("Инструменты") : t("Ход работы");
-      const summary = [label];
-      if (calls) summary.push(t("вызовов: {0}", calls));
-      if (errors) summary.push(t("с ошибками: {0}", errors));
-      return <>
-        <button
-          type="button"
-          className={`process-fold-head ${expanded ? "open" : ""}`}
-          aria-expanded={expanded}
-          onClick={() => setProcessFoldOverrides(current => new Map(current).set(key, !expanded))}
-        >
-          <ChevronRight size={14} />
-          <span>{summary.join(" · ")}</span>
-        </button>
-        {expanded && <div className="process-fold-body">
-          {items.map((item, index) => (
-            <Fragment key={transcriptItemKey(item, index)}>
-              {renderTranscriptItem(item, published.toolIds, undefined, webTools)}
-            </Fragment>
-          ))}
-        </div>}
-      </>;
-    };
-    return (
-      <div className="process-fold">
-        {sections.map(section => {
-          if (section.kind === "images") return <ViewedImages key={`images:${section.id}`} images={section.images} />;
-          if (section.kind === "search") return <WebSearchActivity key={`search:${section.calls[0].id}`} calls={section.calls.map(tool => ({
-            ...tool, args: parsedToolArguments(tool.args), output: tool.result === undefined ? "" : toolOutputText(tool.result),
-          }))} />;
-          const key = hasVisibleResult ? `work:${transcriptItemKey(section.items[0], 0)}` : display.key;
-          return <Fragment key={key}>{renderWork(section.items, key)}</Fragment>;
-        })}
-        {answer && renderTranscriptItem(answer, undefined, published.parts)}
-      </div>
-    );
+    const answerText = display.answer?.kind === "message" ? messageText(display.answer.message) : "";
+    const fold = describeTranscriptFold(display, transcriptTools, inspectionResults,
+      { working, streaming: streamingMessage, turnStart: currentTurnStart, activeFold }, answerText);
+    return <TranscriptFold fold={fold} renderItem={renderTranscriptItem}
+      override={key => processFoldOverrides.get(scopedFoldKey(key))}
+      onToggle={(key, expanded) => setProcessFoldOverrides(current => new Map(current).set(scopedFoldKey(key), expanded))} />;
   };
 
   return (
@@ -6562,7 +5584,7 @@ export default function App() {
                       <VirtualFilm
                         key={activeConversationId}
                         items={transcriptDisplay}
-                        itemKey={displayItemKey}
+                        itemKey={transcriptRowKey}
                         renderItem={renderDisplayItem}
                         resetKey={activeConversationId}
                         scrollRef={conversationScrollRef}
@@ -6684,27 +5706,27 @@ export default function App() {
               </div>
 
               </div>
-              {activeConversationId && planning && planningOpen && <aside className="conversation-plan conversation-notebook" aria-label={t("План реализации текущего чата")}>
-                <PlanningPanel key={`planning-${activeConversationId}`} planning={planning} working={working || requestPending} onAction={changePlanning} onClose={() => setPlanningOpen(false)} />
-              </aside>}
-              {activeConversationId && snapshot && notebookOpen && !planningOpen && <aside className="conversation-plan conversation-notebook" aria-label={t("Блокнот текущего чата")}>
-                <NotebookPanel key={`notebook-${activeConversationId}`} conversationId={activeConversationId} notebook={snapshot.conversation.notebook} open={notebookOpen} onClose={() => setNotebookOpen(false)} />
-              </aside>}
+              {activeConversationId && (displayedPlanning || displayedNotebook || checklistChat || liveBrowser) && (
+                <div className={`conversation-side${liveBrowser ? " has-browser-preview" : ""}`}>
+                  {displayedPlanning && <div className="conversation-side-content">
+                    <PlanningPanel key={`planning-${activeConversationId}`} planning={displayedPlanning} working={working || requestPending} onAction={changePlanning} onClose={() => setPlanningOpen(false)} />
+                  </div>}
+                  {displayedNotebook && <div className="conversation-side-content">
+                    <NotebookPanel key={`notebook-${activeConversationId}`} conversationId={activeConversationId} notebook={displayedNotebook.conversation.notebook} open={notebookOpen} onClose={() => setNotebookOpen(false)} />
+                  </div>}
+                  {checklistChat?.plan && <aside className="conversation-side-content" aria-label={t("Чеклист текущего чата")}>
+                    <PlanPanel key={`plan-${checklistChat.id}`} conversationId={checklistChat.id} plan={checklistChat.plan} working={planIsWorking(checklistChat.plan, working, snapshot?.planWorkingRevision)} />
+                  </aside>}
+                  {liveBrowser && <BrowserPreview key={liveBrowser.id} activity={liveBrowser}
+                    expanded={collapsedBrowserPreview !== liveBrowser.id}
+                    onToggle={() => setCollapsedBrowserPreview(current => current === liveBrowser.id ? undefined : liveBrowser.id)} />}
+                </div>
+              )}
               {activeConversationId && skillsOpen && <SkillsPanel key={`skills-${activeConversationId}`} conversationId={activeConversationId} onClose={() => setSkillsOpen(false)} />}
-              {activeConversationId && !planMode && !notebookOpen && !planningOpen && snapshot?.conversation.plan?.steps.length ? (
-                <aside className="conversation-plan" aria-label={t("Чеклист текущего чата")}>
-                  <PlanPanel key={`plan-${snapshot.conversation.id}`} conversationId={snapshot.conversation.id} plan={snapshot.conversation.plan} working={planIsWorking(snapshot.conversation.plan, working, snapshot.planWorkingRevision)} />
-                </aside>
-              ) : null}
               {activeConversationId && !loading && (
                 <div
                   className={`composer-wrap${modelMenuOpen || thinkingMenuOpen || addMenuOpen || slashCommands.length > 0 ? " dropdown-open" : ""}`}
                 >
-                  {hiddenLiveBrowser && <button className="browser-preview-jump" type="button" title={t("К превью браузера")}
-                    onClick={() => {
-                      autoScrollRef.current = false;
-                      setHistoryJump({ key: `browser:${hiddenLiveBrowser.id}` });
-                    }}><Globe size={13} /><span>{hiddenLiveBrowser.domain || t("Встроенный браузер")}</span><ArrowUp size={13} /></button>}
                   {(showScrollToBottom || readingHistory) && (
                     <button
                       className="scroll-to-bottom"

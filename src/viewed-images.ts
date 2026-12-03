@@ -1,4 +1,4 @@
-import { collectComfyImages } from "./comfy-images";
+import { collectComfyImages } from "./comfy-images.js";
 
 type ViewedImage = { type: "image"; data: string; mimeType: string };
 

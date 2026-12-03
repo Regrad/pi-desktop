@@ -5,8 +5,6 @@ const path = require("node:path");
 
 // Exercise the actual component in Chromium, without starting Pi or a model.
 const root = path.resolve(__dirname, "..");
-const source = fs.readFileSync(path.join(root, "src/App.tsx"), "utf8");
-const component = source.slice(source.indexOf("interface VirtualFilmLayout"), source.indexOf("function createRevealTailPlugin"));
 app.whenReady().then(async () => {
   const window = new BrowserWindow({ show: false, width: 900, height: 700, webPreferences: { nodeIntegration: true, contextIsolation: false, backgroundThrottling: false } });
   try {
@@ -14,14 +12,21 @@ app.whenReady().then(async () => {
     window.webContents.on("console-message", event => {
       if (event.level === "error") errors.push(event.message);
     });
-    const { transformSync } = await import("rolldown/utils");
-    const compiled = transformSync("fixture.tsx", component, { jsx: { runtime: "classic" } }).code;
+    const { rolldown } = await import("rolldown");
+    const bundle = await rolldown({ input: path.join(root, "src/VirtualFilm.tsx"), external: ["react", "react/jsx-runtime"],
+      transform: { jsx: "react-jsx" } });
+    const { output: [compiled] } = await bundle.generate({ format: "cjs" });
+    await bundle.close();
     await window.loadURL("data:text/html,<div id='root'></div>");
     await window.webContents.executeJavaScript(`
       var React = require(${JSON.stringify(path.join(root, "node_modules/react"))});
       var {useRef,useState,useLayoutEffect,useCallback} = React;
       var {createRoot} = require(${JSON.stringify(path.join(root, "node_modules/react-dom/client"))});
-      ${compiled}
+      var VirtualFilm = (function(require) {
+        const exports = {};
+        ${compiled.code}
+        return exports.VirtualFilm;
+      })(id => require(require.resolve(id, { paths: [${JSON.stringify(root)}] })));
       var style = document.createElement('style');
       style.textContent = ${JSON.stringify(fs.readFileSync(path.join(root, "src/styles.css"), "utf8"))};
       document.head.append(style);

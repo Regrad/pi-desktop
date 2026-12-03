@@ -1,27 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { stripTypeScriptTypes } from "node:module";
+import {
+  buildTranscriptDisplay as build, groupToolProcess as webProcess, splitAssistantTimelineItem as split,
+  hasAnswerText as hasAnswer, messageKey, transcriptItemKey, placeLiveTools, filmScrollOffset as offset, historyTimeline,
+  mergeTranscriptMessages, transcriptToolCalls, currentTranscriptFold,
+} from "../src/chat-transcript.ts";
 
-const source = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
+const source = readFileSync(new URL("../src/VirtualFilm.tsx", import.meta.url), "utf8");
 const css = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
-function extract(name) {
-  const start = source.indexOf(`function ${name}(`);
-  const end = source.indexOf("\nfunction ", start + 1);
-  assert.ok(start >= 0 && end > start);
-  return stripTypeScriptTypes(source.slice(start, end));
-}
-const messageKey = new Function(`${extract("messageKey")}; return messageKey;`)();
-const hasAnswer = new Function(`${extract("hasAnswerText")}; return hasAnswerText;`)();
-const split = new Function("hasAnswerText", `${extract("splitAssistantTimelineItem")}; return splitAssistantTimelineItem;`)(hasAnswer);
-const webFoldHelpers = ["toolCallParts", "toolCallIdentifier", "toolResultIdentifier"].map(extract).join("\n");
-const foldKey = new Function("messageKey", `${extract("transcriptFoldKey")}; return transcriptFoldKey;`)(messageKey);
-const build = new Function("messageKey", "splitAssistantTimelineItem", "hasAnswerText", "transcriptFoldKey",
-  `${webFoldHelpers}\n${extract("buildTranscriptDisplay")}; return buildTranscriptDisplay;`)(messageKey, split, hasAnswer, foldKey);
-const webProcess = new Function("messageKey",
-  `${webFoldHelpers}\n${extract("groupToolProcess")}; return groupToolProcess;`)(messageKey);
-const offset = new Function(`${extract("filmScrollOffset")}; return filmScrollOffset;`)();
-const placeLiveTools = new Function(`${extract("placeLiveTools")}; return placeLiveTools;`)();
 const item = (sourceIndex, role, content, timestamp = 100) => ({
   kind: "message", sourceIndex, message: { role, timestamp, content },
 });
@@ -39,7 +26,7 @@ test("a finished live tool without a history row stays before the next answer", 
   assert.deepEqual(placeLiveTools([user, saved, answer], [tool], new Set([tool.id]), 3), [user, saved, answer]);
 });
 
-test("browser previews stay at their tool calls as thoughts, replies and new actions appear", () => {
+test("a live sidebar preview leaves work together and its thumbnail appears at the original call", () => {
   const first = item(0, "assistant", [{ type: "toolCall", name: "browser", id: "browser-1" }]);
   const result = item(1, "toolResult", []);
   result.message.toolCallId = "browser-1";
@@ -48,14 +35,22 @@ test("browser previews stay at their tool calls as thoughts, replies and new act
   const parent = item(4, "assistant", [{ type: "toolCall", name: "codemode", id: "parent-2" }]);
   const answer = item(5, "assistant", "Done");
   const anchors = new Map([["browser-1", ["preview-1"]], ["parent-2", ["preview-2"]]]);
-  const current = build([first], new Map(), anchors);
-  assert.equal(current[1].id, "preview-1");
+  const live = build([first, result, later]);
+  assert.equal(live.length, 1);
+  assert.deepEqual(live[0].process, [first, result, later]);
+  const settled = build([first, result, later], new Map(), anchors);
+  assert.equal(settled.length, 1);
+  assert.equal(settled[0].key, live[0].key, "the thumbnail does not replace the work row");
+  const sections = webProcess(settled[0].process, new Map(), new Map());
+  assert.deepEqual(sections.map(section => section.kind), ["work", "browser", "work"]);
+  assert.equal(sections[1].id, "preview-1");
+  assert.equal(sections[2].items.at(-1), later);
   const complete = build([first, result, later, aside, parent, answer], new Map(), anchors);
-  assert.deepEqual(complete.map(row => row.display), ["fold", "browser", "fold", "fold", "browser", "single"]);
-  assert.deepEqual(complete.filter(row => row.display === "browser").map(row => [row.id, row.anchor]),
-    [["preview-1", first], ["preview-2", parent]]);
-  assert.equal(complete[2].answer, aside);
-  assert.equal(complete[5].item, answer);
+  assert.deepEqual(complete.map(row => row.display), ["fold", "fold"]);
+  assert.deepEqual(complete.map(row => row.process.filter(item => item.kind === "browser").map(item => item.id)),
+    [["preview-1"], ["preview-2"]]);
+  assert.equal(complete[0].answer, aside);
+  assert.equal(complete[1].answer, answer);
 });
 
 test("approval calls stay in history data while only their visible proposal reaches the transcript", () => {
@@ -247,22 +242,25 @@ test("simultaneous tool results remain distinct before and after folding", () =>
   const reasoning = item(0, "assistant", [{ type: "thinking", thinking: "Working" }]);
   const results = [item(1, "toolResult", []), item(2, "toolResult", [])];
   const before = build([reasoning, ...results]);
-  const keys = before.map(row => key(row.item));
+  const keys = before[0].process.map(key);
   assert.equal(new Set(keys).size, keys.length);
   const answer = item(3, "assistant", [{ type: "text", text: "Done" }]);
   const folded = build([reasoning, ...results, answer]);
   assert.equal(folded.length, 1);
+  assert.equal(folded[0].key, before[0].key);
   assert.equal(folded[0].process.length, 3);
 });
 
 test("live thoughts collapse as text arrives and fragments retain their streaming source", () => {
   const entry = item(0, "assistant", [{ type: "thinking", thinking: "Reasoning" }, { type: "text", text: "Answer" }]);
+  const [initial] = build([item(0, "assistant", entry.message.content.slice(0, 1))]);
   const fragments = split(entry);
   assert.equal(fragments.length, 2);
   assert.notEqual(key(fragments[0]), key(fragments[1]));
   assert.ok(fragments.every(fragment => fragment.sourceMessage === entry.message));
   const rows = build([entry]);
   assert.equal(rows[0].display, "fold");
+  assert.equal(rows[0].key, initial.key, "the first text delta does not replace the reasoning row");
   assert.equal(rows[0].process[0].fragment, "thinking");
   assert.equal(rows[0].answer.fragment, "answer");
 });
@@ -280,13 +278,13 @@ test("alternating thoughts, text and tools within one message preserve their exa
   const original = structuredClone(message);
   const rows = build([message]);
   assert.equal(rows.length, 3);
-  assert.deepEqual(rows.map(row => row.display), ["fold", "fold", "single"]);
+  assert.deepEqual(rows.map(row => row.display), ["fold", "fold", "fold"]);
   assert.deepEqual(rows[0].process[0].message.content, content.slice(0, 1));
   assert.deepEqual(rows[0].answer.message.content, content.slice(1, 2));
   assert.deepEqual(rows[1].process[0].message.content, content.slice(2, 4));
   assert.deepEqual(rows[1].answer.message.content, content.slice(4, 5));
-  assert.deepEqual(rows[2].item.message.content, content.slice(5));
-  const flat = rows.flatMap(row => row.display === "fold" ? [...row.process, row.answer] : [row.item]);
+  assert.deepEqual(rows[2].process[0].message.content, content.slice(5));
+  const flat = rows.flatMap(row => [...row.process, ...(row.answer ? [row.answer] : [])]);
   assert.deepEqual(flat.flatMap(fragment => fragment.message.content), content);
   assert.equal(new Set(flat.map(key)).size, flat.length);
   assert.equal(new Set(rows.map(row => row.display === "fold" ? row.key : key(row.item))).size, rows.length);
@@ -315,6 +313,37 @@ test("plain string replies also stay visible between process groups", () => {
   assert.equal(rows[1].answer.message.content, "Готово");
 });
 
+test("a delayed tool result cannot replace the row the assistant is already streaming into", () => {
+  const thought = item(3, "assistant", [{ type: "thinking", thinking: "Comparing the results" }]);
+  const delayed = item(2, "toolResult", []);
+  delayed.message.toolCallId = "previous-tool";
+  const before = build([thought]);
+  const after = build([delayed, thought]);
+  assert.equal(after[0].key, before[0].key);
+  assert.equal(currentTranscriptFold(after, true, false), before[0].key);
+  assert.equal(currentTranscriptFold(after, true, true), undefined);
+});
+
+test("history overlap consumes only the number of saved messages with the same timestamp", () => {
+  const first = { role: "assistant", timestamp: 30, content: "First reply" };
+  const second = { role: "assistant", timestamp: 30, content: "Second reply" };
+  const history = { rows: [{ id: "known", position: 0, message: first }], total: 1, marks: [] };
+  const messages = mergeTranscriptMessages([first, second], history, false);
+  assert.deepEqual(messages.map(message => message.content), ["First reply", "Second reply"]);
+  const rows = historyTimeline(messages, history, false);
+  assert.equal(transcriptItemKey(rows[0], 0), "history:known:whole");
+  assert.notEqual(transcriptItemKey(rows[0], 0), transcriptItemKey(rows[1], 0));
+});
+
+test("calls without server IDs keep the same identity when assistant text splits the message", () => {
+  const message = item(0, "assistant", [
+    { type: "toolCall", name: "read" }, { type: "text", text: "Next file" }, { type: "toolCall", name: "read" },
+  ]);
+  const original = transcriptToolCalls(message).map(call => call.id);
+  assert.equal(new Set(original).size, 2);
+  assert.deepEqual(split(message).flatMap(fragment => transcriptToolCalls(fragment).map(call => call.id)), original);
+});
+
 test("film origin is relative to its actual scroller, including borders", () => {
   const film = { getBoundingClientRect: () => ({ top: -950 }) };
   const scroll = { getBoundingClientRect: () => ({ top: 80 }), scrollTop: 1100, clientTop: 2 };
@@ -325,7 +354,7 @@ test("virtualized rows use normal flow, not independent overflow below the threa
   const frame = /\.virtual-film-frame\s*\{([^}]+)\}/.exec(css)?.[1];
   assert.ok(frame);
   assert.doesNotMatch(frame, /position:\s*absolute|inset:/);
-  const renderer = source.slice(source.indexOf("  const visible: ReactNode[] = [];"), source.indexOf("function createRevealTailPlugin"));
+  const renderer = source.slice(source.indexOf("  const visible: ReactNode[] = [];"));
   assert.doesNotMatch(renderer, /translateY|height: `\$\{layout\.totalHeight/);
   assert.equal((renderer.match(/className="virtual-film-spacer"/g) ?? []).length, 2);
 });
