@@ -32,6 +32,26 @@ export interface BrowserState {
   activeTabId?: string;
   conversationId?: string;
   downloads?: BrowserDownload[];
+  preview?: BrowserPreviewActivity;
+}
+export interface BrowserPreviewActivity {
+  conversationId: string;
+  tabId: string;
+  title: string;
+  domain: string;
+  action: string;
+  startedAt: number;
+  revision: number;
+  suspended: boolean;
+  panelVisible: boolean;
+}
+export interface BrowserPreviewFrame {
+  sequence: number;
+  jpeg?: Uint8Array;
+  width?: number;
+  height?: number;
+  pointer?: { x: number; y: number; click: number };
+  retry: boolean;
 }
 export interface BrowserUiCommand {
   action: "select-chat" | "show" | "hide" | "open" | "select" | "close" | "navigate" | "back" | "forward" | "reload" | "stop-loading" | "zoom" | "viewport-reset" | "dialog" | "choose-files" | "reveal-download" | "bounds";

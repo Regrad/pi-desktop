@@ -147,6 +147,10 @@ function registerIpc(): void {
     if (command.conversationId) store.getConversation(command.conversationId);
     return browserManager.ui(command);
   });
+  ipcMain.handle("desktop:browser-preview-frame", (event, owner: string, tabId: string, sequence: number, live: boolean) => {
+    if (event.sender !== mainWindow?.webContents) return;
+    return browserManager.previewFrame(owner, tabId, sequence, live === true);
+  });
   ipcMain.handle("desktop:get-web-access-settings", async () => (await ensureWebAccess()).status());
   ipcMain.handle("desktop:background-app-runs", () => appTesting.backgroundRuns());
   ipcMain.handle("desktop:stop-background-app", (_event, id: string) => appTesting.stopBackgroundRun(id));

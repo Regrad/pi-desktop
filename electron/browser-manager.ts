@@ -5,10 +5,26 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, statSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { BrowserAutomation, type BrowserLocator } from "./browser-automation.js";
 import { BrowserSiteTools, webMcpBootstrap } from "./browser-site-tools.js";
-import type { BrowserState, BrowserUiCommand, BrowserTab, BrowserDownload } from "../shared/browser.js";
+import type { BrowserState, BrowserUiCommand, BrowserTab, BrowserDownload, BrowserPreviewActivity, BrowserPreviewFrame } from "../shared/browser.js";
 
 type Tab = { record: BrowserTab; view?: WebContentsView; queue: Promise<unknown>; initialized: Promise<void>; started: boolean; epoch: number; fileNode?: number; requests: Set<string>; activity: number; automation?: BrowserAutomation; siteTools?: BrowserSiteTools; logs: { level: string; message: string; source?: string; line?: number; timestamp: number }[] };
 type LiveTab = Tab & { view: WebContentsView };
+type Preview = {
+  tab: LiveTab;
+  action: string;
+  startedAt: number;
+  revision: number;
+  suspended: boolean;
+  busy: boolean;
+  captureUntil: number;
+  frame?: { sequence: number; jpeg: Buffer; width: number; height: number };
+  pointer?: BrowserPreviewFrame["pointer"];
+};
+const previewActions = new Set(["open", "navigate", "back", "forward", "reload", "state", "snapshot", "screenshot",
+  "wait", "click", "move", "drag", "type", "fill", "check", "uncheck", "select-option", "scroll", "key",
+  "webmcp-list", "webmcp-call", "webmcp-result", "dialog", "upload", "viewport", "viewport-reset", "zoom"]);
+const previewFrameInterval = 125;
+const previewIdleGrace = 1800;
 function inputOptions(params: Record<string, unknown>): { button: "left" | "right" | "middle"; modifiers: number; clickCount: number } {
   const button = params.button ?? "left", modifiers = params.modifiers ?? 0, clickCount = params.clickCount ?? 1;
   if (!["left", "right", "middle"].includes(String(button)) || !Number.isInteger(modifiers) || Number(modifiers) < 0 || Number(modifiers) > 15 || !Number.isInteger(clickCount) || Number(clickCount) < 1 || Number(clickCount) > 3) throw new Error("Неверная кнопка или модификаторы ввода.");
@@ -61,6 +77,11 @@ export class BrowserManager {
   private activeTabs = new Map<string, string>();
   private writeTimers = new Map<string, NodeJS.Timeout>();
   private disposing = false;
+  private previews = new Map<string, Preview>();
+  private previewRevision = 0;
+  private frameSequence = 0;
+  private lastPreviewCapture = -Infinity;
+  private capturingPreview = false;
 
   constructor(dataDir: string, getWindow: () => BrowserWindow | null, changed: (state: BrowserState) => void) {
     this.getWindow = getWindow; this.changed = changed; this.dataDir = dataDir;
@@ -86,7 +107,84 @@ export class BrowserManager {
   state(): BrowserState {
     return { tabs: [...this.tabs.values()].map(tab => ({ ...tab.record })), visible: this.visible,
       activeTabId: this.activeTabId, conversationId: this.conversationId,
-      downloads: [...this.downloads.values()].map(item => ({ ...item })) };
+      downloads: [...this.downloads.values()].map(item => ({ ...item })), preview: this.previewActivity() };
+  }
+  private previewActivity(): BrowserPreviewActivity | undefined {
+    const preview = this.previews.get(this.conversationId ?? "");
+    if (!preview) return;
+    const { conversationId, id, url, title } = preview.tab.record;
+    return { conversationId, tabId: id, title, domain: URL.canParse(url) ? new URL(url).hostname : "", action: preview.action,
+      startedAt: preview.startedAt, revision: preview.revision, suspended: preview.suspended, panelVisible: this.visible };
+  }
+  private beginPreview(tab: LiveTab, action: string): Preview {
+    const owner = tab.record.conversationId;
+    const previous = this.previews.get(owner);
+    const preview: Preview = {
+      tab, action, startedAt: Date.now(), revision: ++this.previewRevision, busy: true, suspended: false,
+      captureUntil: 0,
+      frame: previous?.tab === tab && !previous.suspended ? previous.frame : undefined,
+      pointer: previous?.tab === tab && !previous.suspended ? previous.pointer : undefined,
+    };
+    this.previews.set(owner, preview);
+    if (owner === this.conversationId) this.publish();
+    return preview;
+  }
+  private finishPreview(preview: Preview): void {
+    preview.busy = false;
+    preview.captureUntil = performance.now() + previewIdleGrace;
+  }
+  private suspendPreview(owner: string): void {
+    const preview = this.previews.get(owner);
+    if (!preview) return;
+    preview.suspended = true;
+    preview.frame = undefined;
+    preview.pointer = undefined;
+    preview.revision = ++this.previewRevision;
+  }
+  private previewPointer(tab: LiveTab, input: Record<string, unknown>): void {
+    const preview = this.previews.get(tab.record.conversationId);
+    if (preview?.tab !== tab || preview.suspended || this.visible || this.conversationId !== tab.record.conversationId) return;
+    const { width, height } = this.pageSize(tab);
+    const x = Number(input.x) / width, y = Number(input.y) / height;
+    if (!(x >= 0 && x <= 1 && y >= 0 && y <= 1)) return;
+    const clicks = preview.pointer?.click ?? 0;
+    preview.pointer = { x, y, click: input.type === "mousePressed" ? clicks + 1 : clicks };
+  }
+  async previewFrame(owner: string, tabId: string, sequence: number, live: boolean): Promise<BrowserPreviewFrame | undefined> {
+    const preview = this.previews.get(owner);
+    if (owner !== this.conversationId || !preview || preview.tab.record.id !== tabId || preview.suspended) return;
+    const { tab } = preview;
+    const win = this.getWindow(), wc = tab.view.webContents;
+    if (!win || win.isDestroyed() || wc.isDestroyed()) return;
+    const now = performance.now();
+    const retry = live && !this.visible && win.isVisible() && !win.isMinimized() && (preview.busy || now < preview.captureUntil);
+    const viewport = this.pageSize(tab);
+    // Large testing viewports cost more to read from the compositor, even for a small thumbnail.
+    const interval = viewport.width * viewport.height > 1_500_000 ? previewFrameInterval * 2 : previewFrameInterval;
+    if (retry && tab.started && !tab.record.dialog && !tab.record.fileChooser && !this.capturingPreview && now - this.lastPreviewCapture >= interval) {
+      const epoch = tab.epoch;
+      this.capturingPreview = true;
+      this.lastPreviewCapture = now;
+      try {
+        const image = await wc.capturePage();
+        const current = this.previews.get(owner);
+        if (owner !== this.conversationId || current?.tab !== tab || current.suspended || this.visible ||
+          epoch !== tab.epoch || win.isDestroyed() || win.isMinimized() || wc.isDestroyed()) return;
+        if (!image.isEmpty()) {
+          const { width, height } = image.getSize();
+          const scale = Math.min(1, 640 / width, 400 / height);
+          const reduced = scale < 1 ? image.resize({ width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)), quality: "good" }) : image;
+          const jpeg = reduced.toJPEG(66);
+          if (!current.frame?.jpeg.equals(jpeg)) current.frame = { sequence: ++this.frameSequence, jpeg, ...reduced.getSize() };
+        }
+      } catch { /* The preview can miss a frame while Chromium replaces its surface. */ }
+      finally { this.capturingPreview = false; }
+    }
+    const current = this.previews.get(owner);
+    if (owner !== this.conversationId || current?.tab !== tab || current.suspended) return;
+    const frame = current.frame;
+    return { sequence: frame?.sequence ?? 0, jpeg: frame && frame.sequence !== sequence ? frame.jpeg : undefined,
+      width: frame?.width, height: frame?.height, pointer: live ? current.pointer : undefined, retry };
   }
   private publish(): void { this.changed(this.state()); }
   private metadata(tab: Tab): BrowserTab {
@@ -179,13 +277,12 @@ export class BrowserManager {
       this.writeTabs(owner);
     }
   }
-  private open(owner: string, url: string): Tab {
+  private open(owner: string, url: string): LiveTab {
     this.assertViewCapacity();
     const tab = this.createTab(owner, url, "Новая вкладка");
     if (this.conversationId === owner || !this.activeTabs.has(owner)) this.selectTab(tab);
     else this.persist(owner);
-    this.wake(tab);
-    return tab;
+    return this.wake(tab);
   }
   private assertViewCapacity(): void {
     if ([...this.tabs.values()].filter(tab => tab.view).length >= 20)
@@ -274,6 +371,7 @@ export class BrowserManager {
     this.layout(); this.publish();
   }
   private close(tab: Tab): void {
+    if (this.previews.get(tab.record.conversationId)?.tab === tab) this.previews.delete(tab.record.conversationId);
     tab.automation?.disconnect();
     tab.siteTools?.cancel();
     this.tabs.delete(tab.record.id);
@@ -299,7 +397,13 @@ export class BrowserManager {
       if (this.conversationId !== command.conversationId) this.viewportReady = false;
       this.conversationId = command.conversationId;
       this.activeTabId = command.conversationId ? this.activeTabs.get(command.conversationId) : undefined;
-    } else if (command.action === "show" || command.action === "hide") this.visible = command.action === "show";
+    } else if (command.action === "show" || command.action === "hide") {
+      if (command.action === "show" && command.tabId) {
+        if (!command.conversationId || command.conversationId !== this.conversationId) return this.state();
+        this.selectTab(this.tab(command.tabId, command.conversationId));
+      }
+      this.visible = command.action === "show";
+    }
     else if (command.action === "bounds") {
       const b = command.bounds, win = this.getWindow();
       if (!b || !win || !Object.values(b).every(Number.isFinite)) throw new Error("Неверные размеры браузера.");
@@ -351,7 +455,12 @@ export class BrowserManager {
     const action = params.action;
     this.ensureRestored(owner);
     if (action === "list") return { tabs: [...this.tabs.values()].filter(tab => tab.record.conversationId === owner).map(tab => this.metadata(tab)) };
-    if (action === "open") return { tab: this.metadata(this.open(owner, browserUrl(params.url))) };
+    if (action === "open") {
+      const tab = this.open(owner, browserUrl(params.url));
+      const preview = this.beginPreview(tab, action);
+      this.finishPreview(preview);
+      return { tab: this.metadata(tab) };
+    }
     if (action === "downloads") return { downloads: [...this.downloads.values()].filter(item => item.conversationId === owner).map(item => ({ ...item })) };
     const target = this.tab(params.tabId, owner);
     if (action === "close" && !target.view) { this.close(target); return { closed: true }; }
@@ -362,7 +471,10 @@ export class BrowserManager {
     const tab = this.wake(target);
     const epoch = tab.epoch;
     if (action === "show" || action === "hide" || action === "select" || action === "handoff") {
-      if (action === "handoff") this.cancelTab(tab, true);
+      if (action === "handoff") {
+        this.suspendPreview(owner);
+        this.cancelTab(tab, true);
+      }
       this.selectTab(tab);
       if (this.conversationId === owner) { this.visible = action !== "hide"; this.layout(); this.publish(); }
       return { tab: this.metadata(tab), visible: this.visible && this.conversationId === owner };
@@ -371,9 +483,11 @@ export class BrowserManager {
       if (!this.tabs.has(tab.record.id) || tab.view.webContents.isDestroyed()) throw new Error("Вкладка закрыта.");
       if (tab.epoch !== epoch) throw new Error("Действие браузера отменено. Получите актуальное состояние перед продолжением.");
     };
+    let preview: Preview | undefined;
     const work = tab.queue.catch(() => undefined).then(async () => {
       await tab.initialized;
       check(); const wc = tab.view.webContents;
+      if (typeof action === "string" && previewActions.has(action)) preview = this.beginPreview(tab, action);
       await this.applyViewport(tab);
       if (action === "close") { this.close(tab); return { closed: true }; }
       if (action === "webmcp-list" || action === "webmcp-call" || action === "webmcp-result") {
@@ -400,7 +514,8 @@ export class BrowserManager {
         if (params.clip !== undefined && (!clip || typeof clip !== "object" || ![clip.x, clip.y, clip.width, clip.height].every(Number.isFinite) || clip.x < 0 || clip.y < 0 || clip.width <= 0 || clip.height <= 0)) throw new Error("Неверная область снимка.");
         const timeout = params.timeoutMs ?? 10000;
         if (!Number.isInteger(timeout) || Number(timeout) < 1 || Number(timeout) > 30000) throw new Error("Таймаут снимка: 1–30000 мс.");
-        tab.automation ||= new BrowserAutomation(wc, () => this.visible && this.viewportReady && tab.record.id === this.activeTabId ? this.presentationScale(tab) : 1);
+        tab.automation ||= new BrowserAutomation(wc, () => this.visible && this.viewportReady && tab.record.id === this.activeTabId ? this.presentationScale(tab) : 1,
+          input => this.previewPointer(tab, input));
         const page = await tab.automation.page(); check();
         const size = clip || (params.fullPage ? await page.evaluate(() => ({ width: Math.max(document.documentElement.scrollWidth, innerWidth), height: Math.max(document.documentElement.scrollHeight, innerHeight) })) : this.pageSize(tab));
         if (size.width > 3840 || size.height > 16000 || size.width * size.height > 16000000) throw new Error("Снимок слишком большой: используйте clip (до 16 млн пикселей).");
@@ -427,7 +542,8 @@ export class BrowserManager {
         }
       }
       if (params.locator !== undefined || action === "snapshot") {
-        tab.automation ||= new BrowserAutomation(wc, () => this.visible && this.viewportReady && tab.record.id === this.activeTabId ? this.presentationScale(tab) : 1);
+        tab.automation ||= new BrowserAutomation(wc, () => this.visible && this.viewportReady && tab.record.id === this.activeTabId ? this.presentationScale(tab) : 1,
+          input => this.previewPointer(tab, input));
         const timeout = params.timeoutMs ?? 10000;
         if (!Number.isInteger(timeout) || Number(timeout) < 1 || Number(timeout) > 30000) throw new Error("Таймаут действия: 1–30000 мс.");
         if (action === "snapshot") {
@@ -492,6 +608,7 @@ export class BrowserManager {
       const cdp = async (method: string, args: Record<string, unknown> = {}) => {
         check(); if (!wc.debugger.isAttached()) wc.debugger.attach("1.3");
         if (method.startsWith("Input.") && (!this.visible || tab.record.id !== this.activeTabId)) await wc.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled: true });
+        if (method === "Input.dispatchMouseEvent") this.previewPointer(tab, args);
         if (method === "Input.dispatchMouseEvent" && this.visible && this.viewportReady && tab.record.id === this.activeTabId && tab.record.viewport) {
           const scale = this.presentationScale(tab);
           args = { ...args, x: Number(args.x) * scale, y: Number(args.y) * scale,
@@ -567,7 +684,7 @@ export class BrowserManager {
         observation = { page: await wc.executeJavaScript(pageDescription) };
       }
       check(); return { tab: this.metadata(tab), viewport: this.pageSize(tab), ...observation };
-    });
+    }).finally(() => { if (preview) this.finishPreview(preview); });
     tab.queue = work; return work;
   }
   private pageSize(tab: Tab): { width: number; height: number } {

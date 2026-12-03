@@ -15,7 +15,12 @@ export class BrowserAutomation {
   private generation = 0;
   private wc: Electron.WebContents;
   private scale: () => number;
-  constructor(wc: Electron.WebContents, scale: () => number) { this.wc = wc; this.scale = scale; }
+  private pointer?: (input: Record<string, unknown>) => void;
+  constructor(wc: Electron.WebContents, scale: () => number, pointer?: (input: Record<string, unknown>) => void) {
+    this.wc = wc;
+    this.scale = scale;
+    this.pointer = pointer;
+  }
   async page(): Promise<Page> {
     if (this.connection) return this.connection;
     const generation = this.generation;
@@ -60,6 +65,7 @@ export class BrowserAutomation {
           if (m.method === "Target.setAutoAttach") params = { ...params, waitForDebuggerOnStart: false };
           if (m.method === "Page.captureScreenshot") params = { ...params, fromSurface: false };
           if (m.method === "Input.dispatchMouseEvent") {
+            this.pointer?.(params);
             const scale = this.scale();
             params = { ...params, x: Number(params.x) * scale, y: Number(params.y) * scale };
           }

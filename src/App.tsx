@@ -89,6 +89,8 @@ import { chatMessageWindow, omitHistoryEntries, type ChatHistoryMark, type ChatH
 import { ChatTimeline } from "./ChatTimeline";
 import { NotebookSettings } from "./NotebookSettings";
 import { BrowserPanel } from "./BrowserPanel";
+import { BrowserPreview } from "./BrowserPreview";
+import type { BrowserPreviewActivity } from "../shared/browser";
 import { ComfySettingsPanel } from "./ComfySettings";
 import { WebAccessSettingsPanel } from "./WebAccessSettings";
 import { BuiltinPromptSetting } from "./BuiltinPromptSetting";
@@ -3697,6 +3699,15 @@ export default function App() {
   >([]);
   const [activeProjectId, setActiveProjectId] = useState<string>();
   const [activeConversationId, setActiveConversationId] = useState<string>();
+  const [browserPreview, setBrowserPreview] = useState<BrowserPreviewActivity>();
+  const [collapsedBrowserPreview, setCollapsedBrowserPreview] = useState<string>();
+  useEffect(() => {
+    if (window.piDesktop.webClient || !window.piDesktop.browserPreviewFrame) return;
+    return window.piDesktop.onBrowserChanged(({ preview }) => setBrowserPreview(current =>
+      current?.revision === preview?.revision && current?.suspended === preview?.suspended &&
+      current?.title === preview?.title && current?.domain === preview?.domain &&
+      current?.panelVisible === preview?.panelVisible ? current : preview));
+  }, []);
   const [snapshot, setSnapshot] = useState<ConversationSnapshot>();
   const [runControlPending, setRunControlPending] = useState<string>();
   const [messages, setMessages] = useState<JsonObject[]>([]);
@@ -6021,6 +6032,25 @@ export default function App() {
     setHistoryPosition(typeof known === "number" ? known : (historyPage?.total ?? 0) + item.sourceIndex);
   }, [historyPage?.total]);
   const currentTurnStart = displayMessages.reduce((last, message, index) => message.role === "user" ? index : last, -1);
+  const currentUserTime = transcriptTimestamp(displayMessages[currentTurnStart]?.timestamp, 0);
+  const currentBrowserPreview = !readingHistory && browserPreview?.conversationId === activeConversationId &&
+    browserPreview && browserPreview.startedAt >= Math.max(currentUserTime, working ? startedAt ?? 0 : 0) ? browserPreview : undefined;
+  const browserPreviewAnswer = useMemo(() => {
+    if (!currentBrowserPreview || working) return;
+    for (let index = transcriptDisplay.length - 1; index >= 0; index--) {
+      const display = transcriptDisplay[index];
+      const item = display.display === "single" ? display.item : display.answer;
+      if (item?.kind === "message" && item.sourceIndex >= currentTurnStart &&
+        item.message.role === "assistant" && hasAnswerText(item.message)) return display;
+    }
+  }, [currentBrowserPreview, working, transcriptDisplay, currentTurnStart]);
+  const renderBrowserPreview = () => {
+    if (!currentBrowserPreview) return null;
+    const previewKey = `${currentBrowserPreview.conversationId}:${currentBrowserPreview.tabId}:${currentUserTime}`;
+    return <BrowserPreview key={previewKey} activity={currentBrowserPreview} working={working}
+      expanded={collapsedBrowserPreview !== previewKey}
+      onToggle={() => setCollapsedBrowserPreview(current => current === previewKey ? undefined : previewKey)} />;
+  };
   const [processFoldOverrides, setProcessFoldOverrides] = useState<ReadonlyMap<string, boolean>>(
     () => new Map(),
   );
@@ -6072,7 +6102,10 @@ export default function App() {
     return { calls, errors, thinking };
   };
   const renderDisplayItem = (display: TranscriptDisplayItem): ReactNode => {
-    if (display.display === "single") return renderTranscriptItem(display.item);
+    if (display.display === "single") return <>
+      {display === browserPreviewAnswer && renderBrowserPreview()}
+      {renderTranscriptItem(display.item)}
+    </>;
     const imageTools: { id: string; name: string; result?: unknown; args?: unknown }[] = [];
     const webTools = new Map<string, ToolActivity>();
     const nestedSearches = new Map<string, ToolActivity[]>();
@@ -6163,6 +6196,7 @@ export default function App() {
           const key = hasVisibleResult ? `work:${transcriptItemKey(section.items[0], 0)}` : display.key;
           return <Fragment key={key}>{renderWork(section.items, key)}</Fragment>;
         })}
+        {display === browserPreviewAnswer && renderBrowserPreview()}
         {answer && renderTranscriptItem(answer, undefined, published.parts)}
       </div>
     );
@@ -6518,6 +6552,7 @@ export default function App() {
                         onViewportItem={reportTranscriptPosition}
                       />
                     </WebCitations.Provider>
+                    {!browserPreviewAnswer && renderBrowserPreview()}
                     {historyPage?.after && <button className="history-page-button" type="button" disabled={historyLoading}
                       onClick={() => void loadChatHistory({ direction: "after", id: historyPage.after! })}>
                       {historyLoading ? t("Загрузка истории…") : t("Более поздние сообщения")}
