@@ -147,9 +147,9 @@ function registerIpc(): void {
     if (command.conversationId) store.getConversation(command.conversationId);
     return browserManager.ui(command);
   });
-  ipcMain.handle("desktop:browser-preview-frame", (event, owner: string, tabId: string, sequence: number, live: boolean) => {
+  ipcMain.handle("desktop:browser-preview-frame", (event, owner: string, id: string, sequence: number, live: boolean) => {
     if (event.sender !== mainWindow?.webContents) return;
-    return browserManager.previewFrame(owner, tabId, sequence, live === true);
+    return browserManager.previewFrame(owner, id, sequence, live === true);
   });
   ipcMain.handle("desktop:get-web-access-settings", async () => (await ensureWebAccess()).status());
   ipcMain.handle("desktop:background-app-runs", () => appTesting.backgroundRuns());
@@ -522,7 +522,13 @@ async function initializeDesktop(): Promise<void> {
     if (!mainWindow?.isFocused() && Notification.isSupported()) {
       new Notification({ title: "Pi Desktop", body: t("Задача завершена: {0}", conversation.title) }).show();
     }
-  }, (channel, payload) => webAccess?.publish(channel, payload), (id, params) => browserManager.request(id, params), (id) => { browserManager.cancel(id); appTesting.cancel(id); },
+  }, (channel, payload) => {
+    webAccess?.publish(channel, payload);
+    if (channel === "pi:event") {
+      const { conversationId, event } = payload as { conversationId: string; event: Record<string, unknown> };
+      browserManager.observeAgentEvent(conversationId, event);
+    }
+  }, (id, params) => browserManager.request(id, params), (id) => { browserManager.cancel(id); appTesting.cancel(id); },
     (id, params) => appTesting.request(id, params), id => appTesting.disposeConversation(id));
   updateManager = new UpdateManager(store, projectRoot, process.execPath);
   registerIpc();

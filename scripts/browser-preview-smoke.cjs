@@ -73,15 +73,23 @@ app.whenReady().then(async () => {
     assert.equal(frameRequests, 0, "ordinary chat must not poll for frames");
 
     phase = "live frame and pointer";
-    const { tab } = await manager.request(conversation.id, { action: "open", url: `http://127.0.0.1:${server.address().port}/` });
-    const request = (action, params = {}) => manager.request(conversation.id, { action, tabId: tab.id, ...params });
+    const send = event => {
+      renderer.send("pi:event", { conversationId: conversation.id, event });
+      manager.observeAgentEvent(conversation.id, event);
+    };
+    const browserCall = (id, name = "browser") => send({ type: "message_end", message: { role: "assistant",
+      content: [{ type: "toolCall", id, name, arguments: {} }], stopReason: "toolUse", timestamp: Date.now() } });
+    browserCall("first-browser");
+    const { tab } = await manager.request(conversation.id, { action: "open", url: `http://127.0.0.1:${server.address().port}/`, previewToolCallId: "first-browser" });
+    const request = (action, params = {}) => manager.request(conversation.id, { action, tabId: tab.id, previewToolCallId: "first-browser", ...params });
     await request("wait");
     const page = webContents.getAllWebContents().find(contents => contents.id !== renderer.id);
     const capture = page.capturePage.bind(page);
     let captures = 0;
     page.capturePage = (...args) => { captures++; return capture(...args); };
-    await request("click", { locator: { role: "button", name: "Review schedule" } });
+    await request("click", { locator: { role: "button", name: "Review schedule" }, label: "Checking the schedule", summary: "Checked the schedule" });
     await waitFor("document.querySelector('.browser-preview-viewport img')?.naturalWidth > 200 && document.querySelector('.browser-preview-pointer:not([hidden])')?.style.left");
+    await waitFor("document.querySelector('.browser-preview-live strong')?.textContent === 'Checking the schedule'");
     assert.equal(await page.executeJavaScript("document.querySelector('output').value"), "Checked");
     await request("scroll", { x: 400, y: 380, deltaY: 400 });
     assert.ok(await page.executeJavaScript("new Promise(resolve => setTimeout(() => resolve(scrollY), 250))") > 0);
@@ -130,21 +138,45 @@ app.whenReady().then(async () => {
     await delay(400);
     const offscreen = captures - offscreenCaptures;
     assert.equal(offscreen, 0, "an offscreen card must not capture any frames");
-    await js(`${scroller}.scrollTop = ${scroller}.scrollHeight`);
-    await delay(2200);
-    const idleRequests = frameRequests, idleCaptures = captures;
-    await delay(500);
-    assert.equal(frameRequests, idleRequests);
-    assert.equal(captures, idleCaptures);
+    await waitFor("document.querySelector('.browser-preview-jump')");
+    await js("document.querySelector('.browser-preview-jump').click()");
+    await waitFor("!document.querySelector('.browser-preview-jump') && document.querySelector('.browser-preview').getBoundingClientRect().top < window.innerHeight");
 
-    phase = "same tab and final summary";
+    phase = "same tab and static preview during reasoning";
     await js("document.querySelector('.browser-preview-viewport').click()");
     await waitFor("document.querySelector('.browser-panel')");
     assert.equal(manager.state().activeTabId, tab.id);
     assert.ok(!page.isDestroyed());
     await manager.ui({ action: "hide" });
+    const first = manager.state().previews[0];
+    const thoughts = { type: "thinking", thinking: "Comparing the schedule with the plan" };
+    send({ type: "message_update", assistantMessageEvent: { type: "thinking_start", contentIndex: 0 } });
+    send({ type: "message_update", assistantMessageEvent: { type: "thinking_delta", contentIndex: 0, delta: thoughts.thinking } });
+    await waitFor("document.querySelector('.browser-preview-thumbnail img')?.naturalWidth > 0 && !document.querySelector('.browser-preview-viewport') && document.querySelector('.run-activity')");
+    assert.ok(await js(`(() => { const card = document.querySelector('.browser-preview');
+      const later = [...document.querySelectorAll('.thread p')].find(p => p.textContent === '${thoughts.thinking}');
+      return later && !card.querySelector('button, a') && Boolean(card.compareDocumentPosition(later) & Node.DOCUMENT_POSITION_FOLLOWING); })()`));
+    assert.equal(await js("document.querySelector('.browser-preview strong').textContent"), "Checked the schedule");
+    const idleRequests = frameRequests, idleCaptures = captures;
+    await delay(500);
+    assert.equal(frameRequests, idleRequests);
+    assert.equal(captures, idleCaptures);
+
+    phase = "return to the same tab later in the chat";
+    send({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "I will verify another section." }], timestamp: Date.now(), stopReason: "toolUse" } });
+    browserCall("second-browser-parent", "codemode");
+    await request("move", { x: 490, y: 430, previewToolCallId: "child-browser", previewAnchorToolCallId: "second-browser-parent", label: "Reviewing another section" });
+    await waitFor("document.querySelectorAll('.browser-preview').length === 2 && document.querySelector('.browser-preview-live strong')?.textContent === 'Reviewing another section'");
+    const second = manager.state().previews[1];
+    assert.equal(second.anchorToolCallId, "second-browser-parent");
+    assert.notEqual(first.id, second.id);
+    assert.ok(await js(`(() => { const cards = document.querySelectorAll('.browser-preview');
+      const earlier = [...document.querySelectorAll('article.assistant')].find(a => a.textContent.includes('I will verify another section.'));
+      return Boolean(cards[0].compareDocumentPosition(earlier) & Node.DOCUMENT_POSITION_FOLLOWING) && Boolean(earlier.compareDocumentPosition(cards[1]) & Node.DOCUMENT_POSITION_FOLLOWING); })()`));
+    await waitFor("document.querySelector('.browser-preview-viewport img')?.naturalWidth > 0");
+    send({ type: "message_update", assistantMessageEvent: { type: "text_start", contentIndex: 0 } });
+    await waitFor("document.querySelectorAll('.browser-preview-thumbnail img').length === 2 && !document.querySelector('.browser-preview-live')");
     const answer = { role: "assistant", content: [{ type: "text", text: "Schedule verified." }], timestamp: Date.now(), stopReason: "stop" };
-    const send = event => renderer.send("pi:event", { conversationId: conversation.id, event });
     send({ type: "message_end", message: answer });
     send({ type: "agent_settled", state: { ...state, isStreaming: false } });
     await waitFor("document.querySelector('.browser-preview-thumbnail img')?.naturalWidth > 0 && [...document.querySelectorAll('article.assistant')].at(-1)?.textContent.includes('Schedule verified.')");
@@ -157,10 +189,12 @@ app.whenReady().then(async () => {
     writeFileSync(path.join(temporary, "finished.png"), (await renderer.capturePage()).toPNG());
 
     phase = "handoff and isolation";
+    await request("move", { x: 420, y: 380 });
+    const beforeHandoff = manager.state().previews.at(-1);
     await request("handoff");
-    assert.equal(await manager.previewFrame(conversation.id, tab.id, 0, true), undefined);
+    assert.equal(await manager.previewFrame(conversation.id, beforeHandoff.id, 0, true), undefined);
     await manager.ui({ action: "select-chat", conversationId: "another-chat" });
-    assert.equal(await manager.previewFrame(conversation.id, tab.id, 0, true), undefined);
+    assert.equal(await manager.previewFrame(conversation.id, second.id, 0, true), undefined);
     writeFileSync(resultPath, JSON.stringify({ passed: true, collapsed, active, large, offscreenCaptures: offscreen, savePicturesTo: temporary }));
   } catch (error) {
     exitCode = 1;

@@ -1739,6 +1739,26 @@ a.web-citation {
   background: #e9f1ec;
   color: #345c43;
 }
+.browser-preview-jump {
+  position: absolute;
+  right: 0;
+  top: -12px;
+  transform: translateY(-100%);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 40%;
+  padding: 5px 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: #fff;
+  color: #4a6855;
+  font-size: 12px;
+  box-shadow: 0 2px 8px #0001;
+}
+.browser-preview-jump:hover { background: #e9f1ec; border-color: #bfd2c5; }
+.browser-preview-jump span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.browser-preview-jump svg { flex: none; }
 .conversation-plan {
   width: min(760px, calc(100% - 48px));
   margin: 0 auto;

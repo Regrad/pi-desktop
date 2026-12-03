@@ -501,7 +501,7 @@ export interface PiDesktopApi {
   saveNotebook(conversationId: string, content: string, expectedRevision: number): Promise<ConversationNotebook>;
   browserUi(command: import("./browser.js").BrowserUiCommand): Promise<import("./browser.js").BrowserState>;
   onBrowserChanged(listener: (state: import("./browser.js").BrowserState) => void): () => void;
-  browserPreviewFrame?(owner: string, tabId: string, sequence: number, live: boolean): Promise<import("./browser.js").BrowserPreviewFrame | undefined>;
+  browserPreviewFrame?(owner: string, id: string, sequence: number, live: boolean): Promise<import("./browser.js").BrowserPreviewFrame | undefined>;
   setModel(conversationId: string, provider: string, modelId: string): Promise<RuntimeState>;
   setThinkingLevel(conversationId: string, level: ThinkingLevel): Promise<RuntimeState>;
   setHostEditorText(conversationId: string, text: string): Promise<void>;

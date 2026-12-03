@@ -39,6 +39,25 @@ test("a finished live tool without a history row stays before the next answer", 
   assert.deepEqual(placeLiveTools([user, saved, answer], [tool], new Set([tool.id]), 3), [user, saved, answer]);
 });
 
+test("browser previews stay at their tool calls as thoughts, replies and new actions appear", () => {
+  const first = item(0, "assistant", [{ type: "toolCall", name: "browser", id: "browser-1" }]);
+  const result = item(1, "toolResult", []);
+  result.message.toolCallId = "browser-1";
+  const later = item(2, "assistant", [{ type: "thinking", thinking: "A different part of the task" }]);
+  const aside = item(3, "assistant", "Now check another page");
+  const parent = item(4, "assistant", [{ type: "toolCall", name: "codemode", id: "parent-2" }]);
+  const answer = item(5, "assistant", "Done");
+  const anchors = new Map([["browser-1", ["preview-1"]], ["parent-2", ["preview-2"]]]);
+  const current = build([first], new Map(), anchors);
+  assert.equal(current[1].id, "preview-1");
+  const complete = build([first, result, later, aside, parent, answer], new Map(), anchors);
+  assert.deepEqual(complete.map(row => row.display), ["fold", "browser", "fold", "fold", "browser", "single"]);
+  assert.deepEqual(complete.filter(row => row.display === "browser").map(row => [row.id, row.anchor]),
+    [["preview-1", first], ["preview-2", parent]]);
+  assert.equal(complete[2].answer, aside);
+  assert.equal(complete[5].item, answer);
+});
+
 test("approval calls stay in history data while only their visible proposal reaches the transcript", () => {
   const call = { type: "toolCall", name: "request_changes", id: "approve", arguments: {} };
   const proposal = { type: "text", text: "I will update the sprite palette." };

@@ -18,11 +18,11 @@ function actionLabel(action: string): string {
   }
 }
 
-export function BrowserPreview({ activity, working, expanded, onToggle }: {
+export function BrowserPreview({ activity, expanded, onToggle, onVisibility }: {
   activity: BrowserPreviewActivity;
-  working: boolean;
   expanded: boolean;
   onToggle: () => void;
+  onVisibility: (id: string, visible: boolean) => void;
 }) {
   const card = useRef<HTMLDivElement>(null);
   const pointer = useRef<HTMLSpanElement>(null);
@@ -31,8 +31,8 @@ export function BrowserPreview({ activity, working, expanded, onToggle }: {
   const lastClick = useRef<number | undefined>(undefined);
   const [frame, setFrame] = useState<{ url: string; ratio: number }>();
   const [visible, setVisible] = useState(false);
-  const { conversationId, tabId, revision, suspended, panelVisible } = activity;
-  const live = working && expanded;
+  const { id, conversationId, tabId, revision, suspended, panelVisible, active } = activity;
+  const live = active && expanded;
   const frameUrl = frame?.url;
 
   useEffect(() => {
@@ -46,6 +46,12 @@ export function BrowserPreview({ activity, working, expanded, onToggle }: {
     return () => { observer.disconnect(); document.removeEventListener("visibilitychange", refresh); };
   }, []);
 
+  useEffect(() => {
+    if (!active) return;
+    onVisibility(id, visible);
+    return () => onVisibility(id, false);
+  }, [active, id, onVisibility, visible]);
+
   useEffect(() => () => { if (frameUrl) URL.revokeObjectURL(frameUrl); }, [frameUrl]);
 
   useEffect(() => {
@@ -56,12 +62,12 @@ export function BrowserPreview({ activity, working, expanded, onToggle }: {
       return;
     }
     const capture = window.piDesktop.browserPreviewFrame;
-    if (!capture || !visible || (working && !expanded)) return;
+    if (!capture || !visible || (active && !expanded)) return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout>;
     const update = async () => {
       const start = performance.now();
-      const result = await capture(conversationId, tabId, sequence.current, live && !panelVisible).catch(() => undefined);
+      const result = await capture(conversationId, id, sequence.current, live && !panelVisible).catch(() => undefined);
       if (cancelled || !result) return;
       if (result.jpeg && result.width && result.height) {
         sequence.current = result.sequence;
@@ -83,7 +89,7 @@ export function BrowserPreview({ activity, working, expanded, onToggle }: {
     };
     void update();
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [conversationId, tabId, revision, suspended, panelVisible, visible, working, expanded, live]);
+  }, [conversationId, id, revision, suspended, panelVisible, visible, active, expanded, live]);
 
   const title = activity.title || activity.domain;
   const detail = activity.domain || t("Встроенный браузер");
@@ -93,10 +99,10 @@ export function BrowserPreview({ activity, working, expanded, onToggle }: {
 
   return (
     <div ref={card} className={`browser-preview${live ? " browser-preview-live" : ""}`}>
-      {!working ? <>
+      {!active ? <>
         <div className="browser-preview-thumbnail">{thumbnail ?? <Globe size={18} />}</div>
         <div className="browser-preview-labels">
-          <strong title={title}>{title}</strong>
+          <strong title={activity.summary || title}>{activity.summary || title}</strong>
           <span>{t("Встроенный браузер")} · {detail}</span>
         </div>
       </> : <>
@@ -104,7 +110,7 @@ export function BrowserPreview({ activity, working, expanded, onToggle }: {
           <button type="button" className="browser-preview-toggle" aria-expanded={expanded} onClick={onToggle}>
             <ChevronRight className="browser-preview-chevron" size={14} />
             <span className="browser-preview-labels">
-              <strong>{suspended ? t("Браузер передан тебе") : actionLabel(activity.action)}</strong>
+              <strong>{suspended ? t("Браузер передан тебе") : activity.label || actionLabel(activity.action)}</strong>
               <span title={title}>{title === detail ? detail : `${detail} · ${title}`}</span>
             </span>
           </button>

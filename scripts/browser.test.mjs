@@ -112,16 +112,19 @@ test("hover, bounded dragging, replacing text and closing only deleted chat tabs
 test("extension selects vision from the actual current model on every call", async () => {
   const hooks = registerHooks({ resolve(specifier, context, next) { return next(["./goal-extension.js", "./state-context.js", "../shared/goal.js", "../shared/browser.js"].includes(specifier) ? specifier.replace(/\.js$/, ".ts") : specifier, context); } });
   const { default: extension } = await import("../electron/browser-extension.ts"); hooks.deregister();
-  let tool; const modes = [];
-  extension({ registerTool(value) { tool = value; } }, async (_action, params) => { modes.push(params.vision); return params.vision ? { image: "png", tab: { id: "t" } } : { page: { text: "text" } }; });
-  const image = await tool.execute("id", { action: "state" }, undefined, undefined, { model: { input: ["text", "image"] } });
+  let tool; const calls = [];
+  extension({ registerTool(value) { tool = value; } }, async (_action, params) => { calls.push(params); return params.vision ? { image: "png", tab: { id: "t" } } : { page: { text: "text" } }; });
+  const image = await tool.execute("id", { action: "state", label: "Checking the tabs", summary: "Checked the tabs" }, undefined, undefined, { model: { input: ["text", "image"] } });
   assert.equal(image.content[1].type, "image"); assert.doesNotMatch(image.content[0].text, /page|png/);
   assert.ok(tool.outputSchema);
   assert.equal(image.structuredContent.tab.id, "t");
   assert.deepEqual(image.structuredContent.images, [image.content[1]]);
   assert.equal(image.structuredContent.content, undefined);
   const text = await tool.execute("id", { action: "state" }, undefined, undefined, { model: { input: ["text"] } });
-  assert.equal(text.content.length, 1); assert.deepEqual(modes, [true, false]);
+  assert.equal(text.content.length, 1); assert.deepEqual(calls.map(call => call.vision), [true, false]);
+  assert.equal(calls[0].previewToolCallId, "id");
+  assert.equal(calls[0].label, "Checking the tabs");
+  assert.equal(calls[0].summary, "Checked the tabs");
   assert.equal(text.structuredContent.page.text, "text"); assert.equal(text.structuredContent.images, undefined);
 });
 test("site tool execution requires actual user confirmation, not model-supplied approval", async () => {
@@ -154,16 +157,19 @@ test("browser is wired through the real chat controller and desktop-only preload
   const begin = manager.indexOf("): Promise<unknown> {", start) + "): Promise<unknown> {".length;
   const end = manager.indexOf("\n  }", begin);
   const body = stripTypeScriptTypes(`async function handle(conversationId, request) {${manager.slice(begin, end)}\n}`);
-  const handle = new Function("isPlanning", `${body};return handle;`)(() => false);
+  const handle = new Function("isPlanning", "accessLocked", `${body};return handle;`)(() => false, () => false);
   const calls = [];
-  const host = { store: { getConversation(id) { assert.equal(id, "owner"); return {}; } }, async browserRequest(id, params) { calls.push({ id, params }); return { ok: true }; } };
+  const runtimes = new Map([["owner", { liveTools: { browser: { parentToolCallId: "nested" }, nested: { parentToolCallId: "parent" } } }]]);
+  const host = { runtimes, store: { getConversation(id) { assert.equal(id, "owner"); return {}; } }, async browserRequest(id, params) { calls.push({ id, params }); return { ok: true }; } };
   assert.deepEqual(await handle.call(host, "owner", { action: "browser", params: { action: "list", conversationId: "spoofed" } }), { ok: true });
   assert.equal(calls[0].id, "owner");
+  await handle.call(host, "owner", { action: "browser", params: { action: "state", previewToolCallId: "browser" } });
+  assert.equal(calls[1].params.previewAnchorToolCallId, "parent");
   await assert.rejects(handle.call(host, "owner", { action: "browser" }), /параметры/);
   const main = readFileSync(new URL("../electron/main.ts", import.meta.url), "utf8");
   assert.match(main, /event.sender !== mainWindow\?\.webContents/);
   assert.match(main, /browserManager\.request\(id, params\)/);
-  assert.match(manager, /browserExtensionPath: !remote && this.browserRequest/);
+  assert.match(manager, /browserExtensionPath: this\.browserRequest \?/);
   const rpc = readFileSync(new URL("../electron/pi-rpc-process.ts", import.meta.url), "utf8");
   const extensionBlock = rpc.slice(rpc.indexOf("const extensions = ["), rpc.indexOf("].filter", rpc.indexOf("const extensions = [")));
   assert.ok(extensionBlock.includes("this.options.browserExtensionPath"));

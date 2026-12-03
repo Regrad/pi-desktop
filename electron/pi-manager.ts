@@ -1170,7 +1170,10 @@ export class PiManager {
       if (!this.browserRequest) throw new Error("Встроенный браузер недоступен.");
       const params = request.params as JsonObject | undefined;
       if (!params || typeof params !== "object") throw new Error("Нужны параметры действия браузера.");
-      return this.browserRequest(conversationId, params);
+      let anchor = typeof params.previewToolCallId === "string" ? params.previewToolCallId : undefined;
+      const liveTools = this.runtimes.get(conversationId)?.liveTools;
+      while (anchor && liveTools?.[anchor]?.parentToolCallId) anchor = liveTools[anchor].parentToolCallId;
+      return this.browserRequest(conversationId, { ...params, previewAnchorToolCallId: anchor });
     }
     if (request.action === "update_checklist") {
       const current = this.store.getConversation(conversationId).plan;

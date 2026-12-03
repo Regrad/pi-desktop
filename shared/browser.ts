@@ -32,15 +32,19 @@ export interface BrowserState {
   activeTabId?: string;
   conversationId?: string;
   downloads?: BrowserDownload[];
-  preview?: BrowserPreviewActivity;
+  previews?: BrowserPreviewActivity[];
 }
 export interface BrowserPreviewActivity {
+  id: string;
+  anchorToolCallId: string;
   conversationId: string;
   tabId: string;
   title: string;
   domain: string;
   action: string;
-  startedAt: number;
+  label?: string;
+  summary?: string;
+  active: boolean;
   revision: number;
   suspended: boolean;
   panelVisible: boolean;

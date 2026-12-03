@@ -71,7 +71,7 @@ const api: PiDesktopApi = {
   saveNotebook: (id, content, revision) => ipcRenderer.invoke("pi:save-notebook", id, content, revision),
   browserUi: (command) => ipcRenderer.invoke("desktop:browser", command),
   onBrowserChanged: (listener) => subscribe("desktop:browser-changed", listener),
-  browserPreviewFrame: (owner, tabId, sequence, live) => ipcRenderer.invoke("desktop:browser-preview-frame", owner, tabId, sequence, live),
+  browserPreviewFrame: (owner, id, sequence, live) => ipcRenderer.invoke("desktop:browser-preview-frame", owner, id, sequence, live),
   setModel: (conversationId, provider, modelId) =>
     ipcRenderer.invoke("pi:set-model", conversationId, provider, modelId),
   setThinkingLevel: (conversationId, level) =>

@@ -585,6 +585,7 @@ export const englishUi: Readonly<Record<string, string>> = {
   "Просматривает страницу": "Viewing page",
   "Браузер передан тебе": "Browser handed over to you",
   "Открыть вкладку в браузере": "Open tab in browser",
+  "К превью браузера": "Jump to browser preview",
   "Закрыть вкладку": "Close tab",
   "Новая вкладка": "New tab",
   "Вкладка из прошлого запуска загрузится при открытии": "A tab from the previous session loads when opened",

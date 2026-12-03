@@ -226,6 +226,7 @@ type TranscriptTimelineItem =
  */
 type TranscriptDisplayItem =
   | { display: "single"; item: TranscriptTimelineItem }
+  | { display: "browser"; id: string; anchor: TranscriptTimelineItem }
   | {
       display: "fold";
       key: string;
@@ -1036,8 +1037,10 @@ function splitAssistantTimelineItem(item: TranscriptTimelineItem): TranscriptTim
 function buildTranscriptDisplay(
   items: TranscriptTimelineItem[],
   inspected: ReadonlyMap<string, ReturnType<typeof viewedImages>> = new Map(),
+  browserAnchors: ReadonlyMap<string, string[]> = new Map(),
 ): TranscriptDisplayItem[] {
   const result: TranscriptDisplayItem[] = [];
+  const placedPreviews = new Set<string>();
   let buffer: TranscriptTimelineItem[] = [];
   // Keep work around search and inspection in one fold even before an answer.
   const hasVisibleResult = () => buffer.some((item) => item.kind === "message" && (
@@ -1046,15 +1049,24 @@ function buildTranscriptDisplay(
     (["toolResult", "tool"].includes(item.message.role) &&
       inspected.has(toolResultIdentifier(item.message) ?? messageKey(item.message, item.sourceIndex)))
   ));
-  const flush = () => {
-    if (buffer.length && hasVisibleResult()) result.push({ display: "fold", key: transcriptFoldKey(buffer), process: buffer });
+  const flush = (beforePreview = false) => {
+    if (buffer.length && (beforePreview || hasVisibleResult())) result.push({ display: "fold", key: transcriptFoldKey(buffer), process: buffer });
     else for (const item of buffer) result.push({ display: "single", item });
     buffer = [];
+  };
+  const placePreviews = (item: TranscriptTimelineItem, toolIds: string[]) => {
+    for (const toolId of toolIds) for (const id of browserAnchors.get(toolId) ?? []) {
+      if (placedPreviews.has(id)) continue;
+      flush(true);
+      placedPreviews.add(id);
+      result.push({ display: "browser", id, anchor: item });
+    }
   };
   for (const item of items.flatMap(splitAssistantTimelineItem)) {
     if (item.kind === "compaction" || item.kind === "live-tool") {
       flush();
       result.push({ display: "single", item });
+      if (item.kind === "live-tool") placePreviews(item, [item.tool.id]);
       continue;
     }
     if (item.kind === "extension") {
@@ -1067,6 +1079,8 @@ function buildTranscriptDisplay(
       if (role === "toolResult" || role === "tool") {
         if ((item.message.toolName ?? item.message.name) === "request_changes") continue;
         buffer.push(item);
+        const toolId = toolResultIdentifier(item.message);
+        if (toolId) placePreviews(item, [toolId]);
         continue;
       }
       flush();
@@ -1075,6 +1089,8 @@ function buildTranscriptDisplay(
     }
     if (!hasAnswerText(item.message)) {
       buffer.push(item);
+      if (browserAnchors.size) placePreviews(item, toolCallParts(item.message).map((call, index) =>
+        toolCallIdentifier(call, `${messageKey(item.message, item.sourceIndex)}-${index}`)));
       continue;
     }
     if (buffer.length) {
@@ -3699,14 +3715,20 @@ export default function App() {
   >([]);
   const [activeProjectId, setActiveProjectId] = useState<string>();
   const [activeConversationId, setActiveConversationId] = useState<string>();
-  const [browserPreview, setBrowserPreview] = useState<BrowserPreviewActivity>();
+  const [browserPreviews, setBrowserPreviews] = useState<BrowserPreviewActivity[]>([]);
   const [collapsedBrowserPreview, setCollapsedBrowserPreview] = useState<string>();
+  const [visibleBrowserPreview, setVisibleBrowserPreview] = useState<string>();
+  const reportBrowserPreviewVisibility = useCallback((id: string, visible: boolean) =>
+    setVisibleBrowserPreview(current => visible ? id : current === id ? undefined : current), []);
   useEffect(() => {
     if (window.piDesktop.webClient || !window.piDesktop.browserPreviewFrame) return;
-    return window.piDesktop.onBrowserChanged(({ preview }) => setBrowserPreview(current =>
-      current?.revision === preview?.revision && current?.suspended === preview?.suspended &&
-      current?.title === preview?.title && current?.domain === preview?.domain &&
-      current?.panelVisible === preview?.panelVisible ? current : preview));
+    return window.piDesktop.onBrowserChanged(({ previews = [] }) => setBrowserPreviews(current =>
+      current.length === previews.length && previews.every((preview, index) => {
+        const previous = current[index];
+        return previous.id === preview.id && previous.revision === preview.revision && previous.active === preview.active &&
+          previous.title === preview.title && previous.domain === preview.domain && previous.panelVisible === preview.panelVisible &&
+          previous.summary === preview.summary;
+      }) ? current : previews));
   }, []);
   const [snapshot, setSnapshot] = useState<ConversationSnapshot>();
   const [runControlPending, setRunControlPending] = useState<string>();
@@ -6011,9 +6033,20 @@ export default function App() {
     }
     return results;
   }, [displayMessages]);
+  const browserCards = useMemo(() => new Map(browserPreviews.filter(preview => preview.conversationId === activeConversationId)
+    .map(preview => [preview.id, preview])), [browserPreviews, activeConversationId]);
+  const browserAnchors = useMemo(() => {
+    const anchors = new Map<string, string[]>();
+    for (const { id, anchorToolCallId } of browserCards.values()) {
+      const ids = anchors.get(anchorToolCallId);
+      if (ids) ids.push(id);
+      else anchors.set(anchorToolCallId, [id]);
+    }
+    return anchors;
+  }, [browserCards]);
   const transcriptDisplay = useMemo(
-    () => buildTranscriptDisplay(transcriptItems, inspectionResults),
-    [transcriptItems, inspectionResults],
+    () => buildTranscriptDisplay(transcriptItems, inspectionResults, browserAnchors),
+    [transcriptItems, inspectionResults, browserAnchors],
   );
   const markList = useMemo(() => {
     const persisted = historyPage?.marks ?? [];
@@ -6026,38 +6059,22 @@ export default function App() {
   }, [displayMessages, historyPage]);
   const showTimeline = markList.length > 1 || Boolean(historyPage?.before || historyPage?.after);
   const reportTranscriptPosition = useCallback((display: TranscriptDisplayItem) => {
-    const item = display.display === "single" ? display.item : display.process[0];
+    const item = display.display === "single" ? display.item : display.display === "browser" ? display.anchor : display.process[0];
     const known = item.kind === "message" ? item.message.historyPosition
       : item.kind === "live-tool" ? undefined : item.entry.historyPosition;
     setHistoryPosition(typeof known === "number" ? known : (historyPage?.total ?? 0) + item.sourceIndex);
   }, [historyPage?.total]);
   const currentTurnStart = displayMessages.reduce((last, message, index) => message.role === "user" ? index : last, -1);
-  const currentUserTime = transcriptTimestamp(displayMessages[currentTurnStart]?.timestamp, 0);
-  const currentBrowserPreview = !readingHistory && browserPreview?.conversationId === activeConversationId &&
-    browserPreview && browserPreview.startedAt >= Math.max(currentUserTime, working ? startedAt ?? 0 : 0) ? browserPreview : undefined;
-  const browserPreviewAnswer = useMemo(() => {
-    if (!currentBrowserPreview || working) return;
-    for (let index = transcriptDisplay.length - 1; index >= 0; index--) {
-      const display = transcriptDisplay[index];
-      const item = display.display === "single" ? display.item : display.answer;
-      if (item?.kind === "message" && item.sourceIndex >= currentTurnStart &&
-        item.message.role === "assistant" && hasAnswerText(item.message)) return display;
-    }
-  }, [currentBrowserPreview, working, transcriptDisplay, currentTurnStart]);
-  const renderBrowserPreview = () => {
-    if (!currentBrowserPreview) return null;
-    const previewKey = `${currentBrowserPreview.conversationId}:${currentBrowserPreview.tabId}:${currentUserTime}`;
-    return <BrowserPreview key={previewKey} activity={currentBrowserPreview} working={working}
-      expanded={collapsedBrowserPreview !== previewKey}
-      onToggle={() => setCollapsedBrowserPreview(current => current === previewKey ? undefined : previewKey)} />;
-  };
+  const hiddenLiveBrowser = !readingHistory && browserPreviews.find(preview => preview.conversationId === activeConversationId &&
+    preview.active && !preview.panelVisible && preview.id !== visibleBrowserPreview &&
+    transcriptDisplay.some(display => display.display === "browser" && display.id === preview.id));
   const [processFoldOverrides, setProcessFoldOverrides] = useState<ReadonlyMap<string, boolean>>(
     () => new Map(),
   );
   const displayItemKey = (display: TranscriptDisplayItem): string =>
     display.display === "single"
       ? transcriptItemKey(display.item, 0)
-      : display.key;
+      : display.display === "browser" ? `browser:${display.id}` : display.key;
   const foldStats = (process: TranscriptTimelineItem[], promoted: ReadonlyMap<string, ToolActivity>) => {
     let calls = 0;
     let errors = 0;
@@ -6102,10 +6119,13 @@ export default function App() {
     return { calls, errors, thinking };
   };
   const renderDisplayItem = (display: TranscriptDisplayItem): ReactNode => {
-    if (display.display === "single") return <>
-      {display === browserPreviewAnswer && renderBrowserPreview()}
-      {renderTranscriptItem(display.item)}
-    </>;
+    if (display.display === "single") return renderTranscriptItem(display.item);
+    if (display.display === "browser") {
+      const activity = browserCards.get(display.id);
+      return activity && <BrowserPreview activity={activity} expanded={collapsedBrowserPreview !== activity.id}
+        onVisibility={reportBrowserPreviewVisibility}
+        onToggle={() => setCollapsedBrowserPreview(current => current === activity.id ? undefined : activity.id)} />;
+    }
     const imageTools: { id: string; name: string; result?: unknown; args?: unknown }[] = [];
     const webTools = new Map<string, ToolActivity>();
     const nestedSearches = new Map<string, ToolActivity[]>();
@@ -6196,7 +6216,6 @@ export default function App() {
           const key = hasVisibleResult ? `work:${transcriptItemKey(section.items[0], 0)}` : display.key;
           return <Fragment key={key}>{renderWork(section.items, key)}</Fragment>;
         })}
-        {display === browserPreviewAnswer && renderBrowserPreview()}
         {answer && renderTranscriptItem(answer, undefined, published.parts)}
       </div>
     );
@@ -6552,7 +6571,6 @@ export default function App() {
                         onViewportItem={reportTranscriptPosition}
                       />
                     </WebCitations.Provider>
-                    {!browserPreviewAnswer && renderBrowserPreview()}
                     {historyPage?.after && <button className="history-page-button" type="button" disabled={historyLoading}
                       onClick={() => void loadChatHistory({ direction: "after", id: historyPage.after! })}>
                       {historyLoading ? t("Загрузка истории…") : t("Более поздние сообщения")}
@@ -6682,6 +6700,11 @@ export default function App() {
                 <div
                   className={`composer-wrap${modelMenuOpen || thinkingMenuOpen || addMenuOpen || slashCommands.length > 0 ? " dropdown-open" : ""}`}
                 >
+                  {hiddenLiveBrowser && <button className="browser-preview-jump" type="button" title={t("К превью браузера")}
+                    onClick={() => {
+                      autoScrollRef.current = false;
+                      setHistoryJump({ key: `browser:${hiddenLiveBrowser.id}` });
+                    }}><Globe size={13} /><span>{hiddenLiveBrowser.domain || t("Встроенный браузер")}</span><ArrowUp size={13} /></button>}
                   {(showScrollToBottom || readingHistory) && (
                     <button
                       className="scroll-to-bottom"

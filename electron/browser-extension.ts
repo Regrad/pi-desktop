@@ -16,10 +16,12 @@ export default function browserExtension(pi: ExtensionAPI, request = requestGoal
       cancelled: Type.Optional(Type.Boolean()), untrusted: Type.Optional(Type.Boolean()), note: Type.Optional(Type.String()),
       images: Type.Optional(Type.Array(Type.Object({ type: Type.Literal("image"), data: Type.String(), mimeType: Type.String() }))),
     }, { additionalProperties: true }),
-    promptGuidelines: ["Returns an object directly: result.tabs/tab/page/etc. Screenshot blocks are in result.images; display with image(block), never text() their base64. Do not JSON.parse the result."],
+    promptGuidelines: ["For visible browser actions, set label to a short description of what you're doing in the user's language. On the last action you can include a short summary of the browser step. Keep both free of secrets and page content. Returns an object directly: result.tabs/tab/page/etc. Screenshot blocks are in result.images; display with image(block), never text() their base64. Do not JSON.parse the result."],
     parameters: Type.Object({
       action: Type.Union(["list", "open", "navigate", "select", "handoff", "state", "snapshot", "screenshot", "logs", "webmcp-list", "webmcp-call", "webmcp-result", "wait", "viewport", "viewport-reset", "click", "move", "drag", "type", "fill", "check", "uncheck", "select-option", "key", "scroll", "back", "forward", "reload", "stop-loading", "zoom", "dialog", "upload", "downloads", "close", "show", "hide"].map(value => Type.Literal(value))),
       tabId: Type.Optional(Type.String()), url: Type.Optional(Type.String()),
+      label: Type.Optional(Type.String({ maxLength: 100, description: "Short status shown above the live browser preview, e.g. 'Opening the Groups tab'." })),
+      summary: Type.Optional(Type.String({ maxLength: 120, description: "Optional short past-tense summary to keep when this browser step ends." })),
       x: Type.Optional(Type.Number()), y: Type.Optional(Type.Number()),
       endX: Type.Optional(Type.Number()), endY: Type.Optional(Type.Number()),
       replace: Type.Optional(Type.Boolean({ description: "For type: select all in the focused field before inserting text." })),
@@ -53,7 +55,7 @@ export default function browserExtension(pi: ExtensionAPI, request = requestGoal
       accept: Type.Optional(Type.Boolean()), promptText: Type.Optional(Type.String({ maxLength: 10000 })),
       files: Type.Optional(Type.Array(Type.String(), { maxItems: 20 })),
     }),
-    async execute(_id, params, signal, _update, ctx) {
+    async execute(id, params, signal, _update, ctx) {
       let approved = false;
       if (params.action === "webmcp-call") {
         const listed = await request("browser", { action: "webmcp-list", tabId: params.tabId }, signal) as { tab: { url: string }; tools: { id: string; name: string; description: string; origin?: string; frameUrl?: string }[] };
@@ -63,7 +65,7 @@ export default function browserExtension(pi: ExtensionAPI, request = requestGoal
         if (!approved || signal?.aborted) return { content: [{ type: "text" as const, text: "Вызов инструмента сайта отменён пользователем." }], details: undefined,
           structuredContent: { cancelled: true, note: "Site tool call cancelled by the user." } };
       }
-      const result = await request("browser", { ...params, approved, vision: Boolean(ctx.model?.input.includes("image")) }, signal) as { image?: string; [key: string]: unknown };
+      const result = await request("browser", { ...params, previewToolCallId: id, approved, vision: Boolean(ctx.model?.input.includes("image")) }, signal) as { image?: string; [key: string]: unknown };
       const { image, ...metadata } = result;
       const images = image ? [{ type: "image" as const, data: image, mimeType: "image/png" }] : [];
       return { content: [

@@ -10,13 +10,17 @@ import type { BrowserState, BrowserUiCommand, BrowserTab, BrowserDownload, Brows
 type Tab = { record: BrowserTab; view?: WebContentsView; queue: Promise<unknown>; initialized: Promise<void>; started: boolean; epoch: number; fileNode?: number; requests: Set<string>; activity: number; automation?: BrowserAutomation; siteTools?: BrowserSiteTools; logs: { level: string; message: string; source?: string; line?: number; timestamp: number }[] };
 type LiveTab = Tab & { view: WebContentsView };
 type Preview = {
+  id: string;
+  anchorToolCallId: string;
   tab: LiveTab;
   action: string;
-  startedAt: number;
+  label?: string;
+  summary?: string;
+  completedPage?: Pick<BrowserPreviewActivity, "title" | "domain">;
   revision: number;
   suspended: boolean;
-  busy: boolean;
-  captureUntil: number;
+  pending: number;
+  idleTimer?: NodeJS.Timeout;
   frame?: { sequence: number; jpeg: Buffer; width: number; height: number };
   pointer?: BrowserPreviewFrame["pointer"];
 };
@@ -24,7 +28,11 @@ const previewActions = new Set(["open", "navigate", "back", "forward", "reload",
   "wait", "click", "move", "drag", "type", "fill", "check", "uncheck", "select-option", "scroll", "key",
   "webmcp-list", "webmcp-call", "webmcp-result", "dialog", "upload", "viewport", "viewport-reset", "zoom"]);
 const previewFrameInterval = 125;
-const previewIdleGrace = 1800;
+const previewIdleGrace = 1250;
+const previewLimit = 64;
+function previewText(text: unknown, limit: number): string | undefined {
+  return typeof text === "string" ? text.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, limit) || undefined : undefined;
+}
 function inputOptions(params: Record<string, unknown>): { button: "left" | "right" | "middle"; modifiers: number; clickCount: number } {
   const button = params.button ?? "left", modifiers = params.modifiers ?? 0, clickCount = params.clickCount ?? 1;
   if (!["left", "right", "middle"].includes(String(button)) || !Number.isInteger(modifiers) || Number(modifiers) < 0 || Number(modifiers) > 15 || !Number.isInteger(clickCount) || Number(clickCount) < 1 || Number(clickCount) > 3) throw new Error("Неверная кнопка или модификаторы ввода.");
@@ -78,6 +86,7 @@ export class BrowserManager {
   private writeTimers = new Map<string, NodeJS.Timeout>();
   private disposing = false;
   private previews = new Map<string, Preview>();
+  private activePreviews = new Map<string, Preview>();
   private previewRevision = 0;
   private frameSequence = 0;
   private lastPreviewCapture = -Infinity;
@@ -107,42 +116,87 @@ export class BrowserManager {
   state(): BrowserState {
     return { tabs: [...this.tabs.values()].map(tab => ({ ...tab.record })), visible: this.visible,
       activeTabId: this.activeTabId, conversationId: this.conversationId,
-      downloads: [...this.downloads.values()].map(item => ({ ...item })), preview: this.previewActivity() };
+      downloads: [...this.downloads.values()].map(item => ({ ...item })), previews: this.previewActivities() };
   }
-  private previewActivity(): BrowserPreviewActivity | undefined {
-    const preview = this.previews.get(this.conversationId ?? "");
-    if (!preview) return;
-    const { conversationId, id, url, title } = preview.tab.record;
-    return { conversationId, tabId: id, title, domain: URL.canParse(url) ? new URL(url).hostname : "", action: preview.action,
-      startedAt: preview.startedAt, revision: preview.revision, suspended: preview.suspended, panelVisible: this.visible };
+  private previewActivities(): BrowserPreviewActivity[] {
+    const owner = this.conversationId;
+    const active = owner ? this.activePreviews.get(owner) : undefined;
+    return [...this.previews.values()].filter(preview => preview.tab.record.conversationId === owner).map(preview => ({
+      ...(preview.completedPage ?? this.previewPage(preview)), id: preview.id, anchorToolCallId: preview.anchorToolCallId,
+      conversationId: preview.tab.record.conversationId, tabId: preview.tab.record.id, action: preview.action, label: preview.label,
+      summary: preview.summary, active: preview === active, revision: preview.revision, suspended: preview.suspended, panelVisible: this.visible,
+    }));
   }
-  private beginPreview(tab: LiveTab, action: string): Preview {
+  private previewPage(preview: Preview): Pick<BrowserPreviewActivity, "title" | "domain"> {
+    const { url, title } = preview.tab.record;
+    return { title, domain: URL.canParse(url) ? new URL(url).hostname : "" };
+  }
+  private beginPreview(tab: LiveTab, action: string, params: Record<string, unknown>): Preview | undefined {
+    const anchorToolCallId = params.previewAnchorToolCallId ?? params.previewToolCallId;
+    if (typeof anchorToolCallId !== "string" || !anchorToolCallId) return;
     const owner = tab.record.conversationId;
-    const previous = this.previews.get(owner);
-    const preview: Preview = {
-      tab, action, startedAt: Date.now(), revision: ++this.previewRevision, busy: true, suspended: false,
-      captureUntil: 0,
-      frame: previous?.tab === tab && !previous.suspended ? previous.frame : undefined,
-      pointer: previous?.tab === tab && !previous.suspended ? previous.pointer : undefined,
-    };
-    this.previews.set(owner, preview);
+    let preview = this.activePreviews.get(owner);
+    const revision = ++this.previewRevision;
+    if (!preview || preview.tab !== tab) {
+      this.endPreview(owner, false);
+      preview = { id: String(revision), anchorToolCallId, tab, action, revision, pending: 0, suspended: false };
+      this.activePreviews.set(owner, preview);
+      this.previews.set(preview.id, preview);
+      if (this.previews.size > previewLimit) {
+        const active = new Set(this.activePreviews.values());
+        const oldest = [...this.previews.values()].find(item => !active.has(item));
+        if (oldest) this.previews.delete(oldest.id);
+      }
+    }
+    clearTimeout(preview.idleTimer);
+    preview.idleTimer = undefined;
+    preview.pending++;
+    preview.revision = revision;
+    preview.action = action;
+    preview.label = previewText(params.label, 100);
     if (owner === this.conversationId) this.publish();
     return preview;
   }
-  private finishPreview(preview: Preview): void {
-    preview.busy = false;
-    preview.captureUntil = performance.now() + previewIdleGrace;
+  private finishPreview(preview: Preview | undefined, summary?: unknown): void {
+    if (!preview) return;
+    const owner = preview.tab.record.conversationId;
+    if (this.activePreviews.get(owner) !== preview) return;
+    preview.summary = previewText(summary, 120) ?? preview.summary;
+    if (--preview.pending === 0) {
+      preview.idleTimer = setTimeout(() => this.endPreview(owner), previewIdleGrace);
+      preview.idleTimer.unref?.();
+    }
+  }
+  private endPreview(owner: string, notify = true): void {
+    const preview = this.activePreviews.get(owner);
+    if (!preview) return;
+    clearTimeout(preview.idleTimer);
+    this.activePreviews.delete(owner);
+    preview.completedPage = this.previewPage(preview);
+    preview.pointer = undefined;
+    if (notify && owner === this.conversationId) this.publish();
+  }
+  observeAgentEvent(owner: string, event: Record<string, unknown>): void {
+    const preview = this.activePreviews.get(owner);
+    if (!preview) return;
+    const delta = event.assistantMessageEvent as { type?: string } | undefined;
+    if (event.type === "agent_settled" || event.type === "agent_start" || event.type === "desktop_history_rewound" ||
+      event.type === "message_update" && delta?.type === "text_start" ||
+      event.type === "tool_execution_start" && event.toolName !== "browser" && event.toolName !== "codemode" && !preview.pending) {
+      this.endPreview(owner);
+    }
   }
   private suspendPreview(owner: string): void {
-    const preview = this.previews.get(owner);
+    const preview = this.activePreviews.get(owner);
     if (!preview) return;
     preview.suspended = true;
     preview.frame = undefined;
     preview.pointer = undefined;
     preview.revision = ++this.previewRevision;
+    this.endPreview(owner, false);
   }
   private previewPointer(tab: LiveTab, input: Record<string, unknown>): void {
-    const preview = this.previews.get(tab.record.conversationId);
+    const preview = this.activePreviews.get(tab.record.conversationId);
     if (preview?.tab !== tab || preview.suspended || this.visible || this.conversationId !== tab.record.conversationId) return;
     const { width, height } = this.pageSize(tab);
     const x = Number(input.x) / width, y = Number(input.y) / height;
@@ -150,14 +204,15 @@ export class BrowserManager {
     const clicks = preview.pointer?.click ?? 0;
     preview.pointer = { x, y, click: input.type === "mousePressed" ? clicks + 1 : clicks };
   }
-  async previewFrame(owner: string, tabId: string, sequence: number, live: boolean): Promise<BrowserPreviewFrame | undefined> {
-    const preview = this.previews.get(owner);
-    if (owner !== this.conversationId || !preview || preview.tab.record.id !== tabId || preview.suspended) return;
+  async previewFrame(owner: string, previewId: string, sequence: number, live: boolean): Promise<BrowserPreviewFrame | undefined> {
+    const preview = this.previews.get(previewId);
+    if (owner !== this.conversationId || preview?.tab.record.conversationId !== owner || preview.suspended) return;
     const { tab } = preview;
-    const win = this.getWindow(), wc = tab.view.webContents;
-    if (!win || win.isDestroyed() || wc.isDestroyed()) return;
+    const win = this.getWindow();
+    const wc = live && this.activePreviews.get(owner) === preview ? tab.view.webContents : undefined;
     const now = performance.now();
-    const retry = live && !this.visible && win.isVisible() && !win.isMinimized() && (preview.busy || now < preview.captureUntil);
+    const retry = wc && !wc.isDestroyed() && !this.visible &&
+      win && !win.isDestroyed() && win.isVisible() && !win.isMinimized();
     const viewport = this.pageSize(tab);
     // Large testing viewports cost more to read from the compositor, even for a small thumbnail.
     const interval = viewport.width * viewport.height > 1_500_000 ? previewFrameInterval * 2 : previewFrameInterval;
@@ -167,24 +222,23 @@ export class BrowserManager {
       this.lastPreviewCapture = now;
       try {
         const image = await wc.capturePage();
-        const current = this.previews.get(owner);
-        if (owner !== this.conversationId || current?.tab !== tab || current.suspended || this.visible ||
+        if (owner !== this.conversationId || this.activePreviews.get(owner) !== preview || this.visible ||
           epoch !== tab.epoch || win.isDestroyed() || win.isMinimized() || wc.isDestroyed()) return;
         if (!image.isEmpty()) {
           const { width, height } = image.getSize();
           const scale = Math.min(1, 640 / width, 400 / height);
           const reduced = scale < 1 ? image.resize({ width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)), quality: "good" }) : image;
           const jpeg = reduced.toJPEG(66);
-          if (!current.frame?.jpeg.equals(jpeg)) current.frame = { sequence: ++this.frameSequence, jpeg, ...reduced.getSize() };
+          if (!preview.frame?.jpeg.equals(jpeg)) preview.frame = { sequence: ++this.frameSequence, jpeg, ...reduced.getSize() };
         }
       } catch { /* The preview can miss a frame while Chromium replaces its surface. */ }
       finally { this.capturingPreview = false; }
     }
-    const current = this.previews.get(owner);
-    if (owner !== this.conversationId || current?.tab !== tab || current.suspended) return;
-    const frame = current.frame;
+    if (owner !== this.conversationId || !this.previews.has(previewId) || preview.suspended) return;
+    const frame = preview.frame;
     return { sequence: frame?.sequence ?? 0, jpeg: frame && frame.sequence !== sequence ? frame.jpeg : undefined,
-      width: frame?.width, height: frame?.height, pointer: live ? current.pointer : undefined, retry };
+      width: frame?.width, height: frame?.height, pointer: retry ? preview.pointer : undefined,
+      retry: Boolean(retry && this.activePreviews.get(owner) === preview) };
   }
   private publish(): void { this.changed(this.state()); }
   private metadata(tab: Tab): BrowserTab {
@@ -371,7 +425,7 @@ export class BrowserManager {
     this.layout(); this.publish();
   }
   private close(tab: Tab): void {
-    if (this.previews.get(tab.record.conversationId)?.tab === tab) this.previews.delete(tab.record.conversationId);
+    if (this.activePreviews.get(tab.record.conversationId)?.tab === tab) this.endPreview(tab.record.conversationId, false);
     tab.automation?.disconnect();
     tab.siteTools?.cancel();
     this.tabs.delete(tab.record.id);
@@ -457,8 +511,8 @@ export class BrowserManager {
     if (action === "list") return { tabs: [...this.tabs.values()].filter(tab => tab.record.conversationId === owner).map(tab => this.metadata(tab)) };
     if (action === "open") {
       const tab = this.open(owner, browserUrl(params.url));
-      const preview = this.beginPreview(tab, action);
-      this.finishPreview(preview);
+      const preview = this.beginPreview(tab, action, params);
+      this.finishPreview(preview, params.summary);
       return { tab: this.metadata(tab) };
     }
     if (action === "downloads") return { downloads: [...this.downloads.values()].filter(item => item.conversationId === owner).map(item => ({ ...item })) };
@@ -487,7 +541,7 @@ export class BrowserManager {
     const work = tab.queue.catch(() => undefined).then(async () => {
       await tab.initialized;
       check(); const wc = tab.view.webContents;
-      if (typeof action === "string" && previewActions.has(action)) preview = this.beginPreview(tab, action);
+      if (typeof action === "string" && previewActions.has(action)) preview = this.beginPreview(tab, action, params);
       await this.applyViewport(tab);
       if (action === "close") { this.close(tab); return { closed: true }; }
       if (action === "webmcp-list" || action === "webmcp-call" || action === "webmcp-result") {
@@ -684,7 +738,13 @@ export class BrowserManager {
         observation = { page: await wc.executeJavaScript(pageDescription) };
       }
       check(); return { tab: this.metadata(tab), viewport: this.pageSize(tab), ...observation };
-    }).finally(() => { if (preview) this.finishPreview(preview); });
+    }).then(result => {
+      this.finishPreview(preview, params.summary);
+      return result;
+    }, error => {
+      this.finishPreview(preview);
+      throw error;
+    });
     tab.queue = work; return work;
   }
   private pageSize(tab: Tab): { width: number; height: number } {
@@ -790,8 +850,13 @@ export class BrowserManager {
     tab.fileNode = undefined; tab.record.fileChooser = undefined; this.publish();
   }
   private cancelTab(tab: Tab, keepManual = false): void { tab.epoch++; tab.automation?.disconnect(); tab.automation = undefined; tab.siteTools?.cancel(keepManual); }
-  cancel(owner: string): void { for (const tab of this.tabs.values()) if (tab.record.conversationId === owner) this.cancelTab(tab); }
+  cancel(owner: string): void {
+    this.endPreview(owner);
+    for (const tab of this.tabs.values()) if (tab.record.conversationId === owner) this.cancelTab(tab);
+  }
   closeConversation(owner: string): void {
+    this.endPreview(owner, false);
+    for (const [id, preview] of this.previews) if (preview.tab.record.conversationId === owner) this.previews.delete(id);
     for (const tab of [...this.tabs.values()]) if (tab.record.conversationId === owner) this.close(tab);
     const pending = this.writeTimers.get(owner);
     if (pending) clearTimeout(pending);
@@ -806,5 +871,6 @@ export class BrowserManager {
     this.browserSession.flushStorageData();
     await this.browserSession.cookies.flushStore();
     for (const tab of [...this.tabs.values()]) this.close(tab);
+    this.previews.clear();
   }
 }
