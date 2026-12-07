@@ -1,6 +1,6 @@
 # Pi Lens analysis integration
 
-The bridge targets Pi Lens **4.5.1**. It patches the published extension bundle
+The bridge targets Pi Lens **4.5.3**. It patches the published extension bundle
 and gives the supervised executor access to its analysis functions. Unknown
 versions or changed patch anchors stop installation. Native and WASM analysis
 run in the executor.

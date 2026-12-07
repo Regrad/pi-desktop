@@ -29,7 +29,7 @@ export function NotebookSettings() {
         <input type="number" min={1} step={1} value={value} disabled={busy || saved === undefined}
           onChange={event => { setValue(event.target.value); setMessage(""); }} />
       </label>
-      <p>{t("По умолчанию — 12 000. Большие записи занимают больше контекста модели. При уменьшении лимита существующие записи не обрезаются.")}</p>
+      <p>{t("По умолчанию 12 000 символов. Лимит применяется при сохранении заметок. Существующие записи сохраняются целиком при снижении лимита.")}</p>
       <button disabled={busy || saved === undefined || Number(value) === saved} onClick={() => void save()}>{busy ? t("Сохраняю…") : t("Сохранить лимит")}</button>
       {message && <p role="status">{message}</p>}
     </div>

@@ -37,11 +37,11 @@ export default function notebookExtension(pi: ExtensionAPI, readNotebook = readD
     const limit = readLimit();
     const messages = projectState(event.messages, notebook, notebookContext(notebook, limit), value => String(value?.revision ?? 0));
     return { messages: projectLimit(messages, limit,
-      `Notebook character limit: ${limit}. Applies to the final text for all writes. Existing notes are not truncated when the limit decreases. This limit supersedes earlier usage limits. Usage at this limit change: ${JSON.stringify(notebookUsage(notebook, limit))}.`, String) };
+      `Notebook storage is measured in characters. The current write limit of ${limit} applies only to saving notes. Existing notes survive a limit decrease. Notebook storage at this update: ${JSON.stringify(notebookUsage(notebook, limit))}.`, value => `write-characters:${value}`) };
   });
   pi.registerTool({
     name: "update_notebook", label: "Блокнот",
-    description: "Read or edit short persistent notes in this chat. Call {} to read the full notebook. Choose one write operation: old_text + new_text replaces exactly one literal unique fragment (new_text: '' deletes it); append adds text verbatim at the end (include a newline if needed); content replaces the entire Markdown (content: '' clears it). Prefer targeted edits for small changes. Writes confirm revision and usage, without repeating the notebook. Usage: currentChars, limit, remainingChars. The limit applies to the final text. Invalid, missing, ambiguous or oversized edits are rejected without changes. On revision conflict, read current notes and merge your changes instead of overwriting them.",
+    description: "Read or edit persistent notes for this chat. Call {} to read. Choose one write operation: old_text + new_text replaces a unique literal fragment (new_text: '' deletes it); append adds text verbatim; content replaces all Markdown (content: '' clears it). Writes return the revision and notebookStorage, measured in characters for notebook writes only. When compactToChars is present, aim for that size in your next edit. On revision conflict, read and merge the current notes before retrying.",
     parameters: Type.Object({
       content: Type.Optional(Type.String()),
       old_text: Type.Optional(Type.String({ minLength: 1 })),
@@ -50,9 +50,9 @@ export default function notebookExtension(pi: ExtensionAPI, readNotebook = readD
     }),
     async execute(_id, params, signal) {
       const writing = params.content !== undefined || params.append !== undefined || params.old_text !== undefined || params.new_text !== undefined;
-      const result = await request("update_notebook", { ...params, ...(writing ? { expectedRevision: observedRevision } : {}) }, signal) as { notebook?: ConversationNotebook; usage?: ReturnType<typeof notebookUsage> };
+      const result = await request("update_notebook", { ...params, ...(writing ? { expectedRevision: observedRevision } : {}) }, signal) as { notebook?: ConversationNotebook; notebookStorage?: ReturnType<typeof notebookUsage> };
       observedRevision = result?.notebook?.revision ?? 0;
-      const response = writing && result.notebook ? { notebook: { revision: result.notebook.revision, updatedAt: result.notebook.updatedAt }, usage: result.usage } : result;
+      const response = writing && result.notebook ? { notebook: { revision: result.notebook.revision, updatedAt: result.notebook.updatedAt }, notebookStorage: result.notebookStorage } : result;
       return { content: [{ type: "text", text: JSON.stringify(response) }], details: undefined };
     },
   });

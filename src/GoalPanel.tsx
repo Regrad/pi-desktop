@@ -1,6 +1,6 @@
 import { t } from "./i18n";
-import { Target, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { ChevronRight, Target, X } from "lucide-react";
+import { useEffect, useId, useState } from "react";
 import type { ConversationRecord } from "../shared/types";
 
 const labels = { active: "Работает", paused: "Пауза", blocked: "Нужен ваш ответ", complete: "Выполнено", budget_limited: "Лимит токенов" };
@@ -10,8 +10,14 @@ export function GoalPanel({ conversation, working }: { conversation: Conversatio
   const [error, setError] = useState("");
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
+  const [expanded, setExpanded] = useState(false);
+  const objectiveId = useId();
   const goal = conversation.goal;
-  useEffect(() => { setEditing(false); setError(""); }, [conversation.id, goal?.id]);
+  useEffect(() => {
+    setEditing(false);
+    setError("");
+    setExpanded(false);
+  }, [conversation.id, goal?.id]);
   if (!goal) return null;
   async function perform(action: () => Promise<void>) {
     setBusy(true); setError("");
@@ -22,13 +28,20 @@ export function GoalPanel({ conversation, working }: { conversation: Conversatio
   return <section className="goal-panel" aria-label={t("Цель чата")}>
     <>
       <div className="goal-heading"><Target size={16} /><strong>{t(labels[goal.status])}</strong>
-        <span>{goal.objective}</span>
+        <button type="button" className="goal-text-toggle"
+          aria-expanded={expanded} aria-controls={objectiveId}
+          title={t(expanded ? "Свернуть цель" : "Развернуть цель")}
+          onClick={() => setExpanded(!expanded)}>
+          <ChevronRight size={14} aria-hidden="true" />
+          <span>{goal.objective}</span>
+        </button>
         <button disabled={busy} onClick={() => { setDraft(goal.objective); setEditing(true); setError(""); }}>{t("Изменить")}</button>
         {goal.status === "active"
           ? <button title={t("Приостановить следующие этапы цели; текущий ответ продолжится")} disabled={busy} onClick={() => void perform(() => window.piDesktop.controlGoal(conversation.id, "pause"))}>{t("Пауза")}</button>
           : goal.status !== "complete" && <button title={goal.status === "budget_limited" ? t("Возобновить цель и снять исчерпанный лимит токенов") : working ? t("Возобновить цель; следующий этап начнётся после текущего ответа") : t("Продолжить выполнение цели")} disabled={busy} onClick={() => void perform(() => window.piDesktop.controlGoal(conversation.id, "resume"))}>{goal.status === "budget_limited" ? t("Продолжить без лимита") : t("Продолжить")}</button>}
         <button title={t("Убрать цель; текущий ответ продолжится")} disabled={busy} onClick={() => void perform(() => window.piDesktop.controlGoal(conversation.id, "remove"))}><X size={14} /></button>
       </div>
+      <p className="goal-objective" id={objectiveId} hidden={!expanded}>{goal.objective}</p>
       {editing && <form className="goal-editor" onSubmit={(event) => {
         event.preventDefault();
         void perform(async () => {

@@ -3,6 +3,7 @@ import { atomicStateWrite } from "./atomic-state.js";
 import { resolveAddonPackage } from "./addon-installation.js";
 import { normalizeInterfaceLanguage, type InterfaceLanguage } from "../shared/interface-language.js";
 import { notebookLimit, validateNotebookLimit } from "../shared/notebook.js";
+import type { AgentModelRef } from "../shared/chat-agents.js";
 import { migrateLegacyAdapterConfig, parseMcpConfiguration } from "../shared/mcp-config.js";
 import { mergeCreativeMcpServers } from "../shared/creative-tools.js";
 import { existsSync } from "node:fs";
@@ -45,6 +46,7 @@ import type {
 import {
   configuredServerView,
   discoverProvider,
+  discoverServerModelIds,
   normalizeServer,
   type DiscoveredProviderConfiguration,
 } from "./model-server-discovery.js";
@@ -643,6 +645,28 @@ export class DataStore {
           Array.isArray(provider.models),
       )
       .map(([id, provider]) => configuredServerView(id, provider));
+  }
+
+  async availableChatAgentModels(models: AgentModelRef[]): Promise<AgentModelRef[]> {
+    if (!models.length) return [];
+    const config = await this.readModelsConfig();
+    const probes = new Map<string, Promise<Set<string>>>();
+    for (const { provider: id } of models) {
+      if (probes.has(id)) continue;
+      const provider = config.providers?.[id];
+      if (!config.desktopManagedProviders?.includes(id)
+        || provider?.api !== "openai-completions" || typeof provider.baseUrl !== "string") continue;
+      const key = provider.apiKey;
+      probes.set(id, discoverServerModelIds({
+        address: provider.baseUrl, port: "", providerId: id,
+        apiKey: typeof key === "string" && key !== "local-server" ? key : undefined,
+      }).catch(() => new Set<string>()));
+    }
+    const available = await Promise.all(models.map(async model => {
+      const ids = await probes.get(model.provider);
+      return !ids || ids.has(model.model);
+    }));
+    return models.filter((_, index) => available[index]);
   }
 
   async refreshModelServers(force = false): Promise<void> {

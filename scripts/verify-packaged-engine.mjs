@@ -31,7 +31,7 @@ export async function verifyPackagedEngine(binaryDirectory) {
   // Same real protocol/tools/media/cancellation contract as development, but
   // run with the packaged Electron executable and packaged extensions.
   const executable = path.join(binaryDirectory, "Pi Desktop.exe");
-  const tests = ["scripts/pi-core-upgrade.test.mjs", "scripts/chat-title.test.mjs", "scripts/engine-customization.test.mjs"];
+  const tests = ["scripts/pi-core-upgrade.test.mjs", "scripts/chat-title.test.mjs", "scripts/chat-agents.test.mjs", "scripts/engine-customization.test.mjs"];
   if (archived) tests.push("scripts/packaged-addon-peers.test.mjs");
   await new Promise((resolve, reject) => {
     const child = spawn(archived ? executable : process.execPath, ["--test", ...tests], {

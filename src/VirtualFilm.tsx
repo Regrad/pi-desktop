@@ -12,7 +12,6 @@ interface VirtualFilmLayout {
 interface VirtualFilmAnchor {
   key: string;
   offset: number;
-  stickToBottom: boolean;
 }
 
 export function VirtualFilm<T>({
@@ -23,6 +22,7 @@ export function VirtualFilm<T>({
   scrollRef,
   jump,
   startAtBottom = false,
+  followEnd,
   onViewportItem,
 }: {
   items: T[];
@@ -32,6 +32,7 @@ export function VirtualFilm<T>({
   scrollRef: RefObject<HTMLDivElement | null>;
   jump?: { key: string };
   startAtBottom?: boolean;
+  followEnd: () => boolean;
   onViewportItem?: (item: T) => void;
 }) {
   const filmRef = useRef<HTMLDivElement>(null);
@@ -58,8 +59,7 @@ export function VirtualFilm<T>({
       else high = index;
     }
     const index = Math.min(low, current.keys.length - 1);
-    return { key: current.keys[index], index, offset: Math.max(0, viewport - current.offsets[index]),
-      stickToBottom: startAtBottom && scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight <= 24 };
+    return { key: current.keys[index], index, offset: Math.max(0, viewport - current.offsets[index]) };
   };
 
   useLayoutEffect(() => () => {
@@ -86,7 +86,7 @@ export function VirtualFilm<T>({
     ) {
       const scroll = scrollRef.current;
       const film = filmRef.current;
-      if (layout.keys.length && scroll && film && !resizeAnchorRef.current)
+      if (layout.keys.length && scroll && film && !resizeAnchorRef.current && !followEnd())
         resizeAnchorRef.current = readAnchor(scroll, film, layout);
       // Regrouping can replace an earlier row while the last key stays intact.
       // A positional cache would then assign another message's height to it.
@@ -140,7 +140,7 @@ export function VirtualFilm<T>({
     setRange((value) =>
       value.start === start && value.end === end ? value : { start, end },
     );
-  }, [items, onViewportItem, scrollRef, startAtBottom]);
+  }, [items, onViewportItem, scrollRef]);
 
   useLayoutEffect(() => {
     const scroll = scrollRef.current;
@@ -161,7 +161,7 @@ export function VirtualFilm<T>({
     } else if (target >= 0) {
       lastJump.current = jump;
       scroll.scrollTop = filmScrollOffset(film, scroll) + current.offsets[target];
-    } else if (anchor?.stickToBottom) {
+    } else if (followEnd()) {
       scroll.scrollTop = scroll.scrollHeight;
     } else if (anchor) {
       const index = current.keys.indexOf(anchor.key);
@@ -178,10 +178,9 @@ export function VirtualFilm<T>({
     }
     resizeAnchorRef.current = null;
     updateRange();
-  }, [jump, layoutRevision, scrollRef, updateRange]);
+  }, [followEnd, jump, layoutRevision, range, scrollRef, updateRange]);
 
   useLayoutEffect(() => {
-    updateRange();
     const scroll = scrollRef.current;
     if (!scroll) return;
     let frame = 0;
@@ -196,7 +195,7 @@ export function VirtualFilm<T>({
         measuredWidth = scroll.clientWidth;
         const film = filmRef.current;
         const current = layoutRef.current;
-        if (film && current.keys.length > 0) {
+        if (film && current.keys.length > 0 && !followEnd()) {
           resizeAnchorRef.current = readAnchor(scroll, film, current);
         }
         setLayoutRevision(value => value + 1);
@@ -209,7 +208,7 @@ export function VirtualFilm<T>({
       scroll.removeEventListener("scroll", schedule);
       observer.disconnect();
     };
-  }, [layoutRevision, scrollRef, updateRange]);
+  }, [followEnd, layoutRevision, scrollRef, updateRange]);
 
   useLayoutEffect(() => {
     const film = filmRef.current;
@@ -219,7 +218,7 @@ export function VirtualFilm<T>({
       const scroll = scrollRef.current;
       const current = layoutRef.current;
       let anchor: VirtualFilmAnchor | null = null;
-      if (scroll && current.keys.length > 0) anchor = readAnchor(scroll, film, current);
+      if (scroll && current.keys.length > 0 && !followEnd()) anchor = readAnchor(scroll, film, current);
       for (const row of rows) {
         const index = Number(row.dataset.virtualIndex);
         const nextHeight = row.getBoundingClientRect().height;

@@ -12,11 +12,11 @@ import { UpdateManager } from "./update-manager.js";
 import { loadComfySettings, saveComfySettings, checkComfyConnection, importComfyWorkflow } from "./comfy-client.js";
 import type { ComfySettings } from "../shared/comfy.js";
 import { generatedFile, generatedMediaResponse } from "./generated-media.js";
-import { parseGeneratedLink } from "../shared/generated-links.js";
 import { randomUUID } from "node:crypto";
 import { StartupTasks } from "./startup-tasks.js";
 import { installImageContextMenu } from "./image-context-menu.js";
 import { installEditorContextMenu } from "./editor-context-menu.js";
+import { installFileLinkContextMenu, openFileLink } from "./file-link-actions.js";
 import { translateUi, type InterfaceLanguage } from "../shared/interface-language.js";
 import { AppTesting } from "./app-testing.js";
 import { registerBackgroundPreviews } from "./background-preview.js";
@@ -108,6 +108,7 @@ async function createWindow(): Promise<void> {
   });
   installImageContextMenu(mainWindow, () => store?.getInterfaceLanguage() ?? "en");
   installEditorContextMenu(mainWindow, () => store?.getInterfaceLanguage() ?? "en");
+  installFileLinkContextMenu(mainWindow, () => store.dataDir, () => store.getInterfaceLanguage());
   const shown = new Promise<void>(resolve => {
     mainWindow!.once("ready-to-show", () => { mainWindow?.show(); resolve(); });
     mainWindow!.once("closed", resolve);
@@ -300,6 +301,12 @@ function registerIpc(): void {
     piManager.controlGoal(id, action));
   ipcMain.handle("pi:edit-goal", (_event, id: string, objective: string) =>
     piManager.editGoal(id, objective));
+  ipcMain.handle("pi:chat-agent-control", (_event, id: string, command: import("../shared/chat-agents.js").ChatAgentControl) =>
+    piManager.controlChatAgent(id, command));
+  ipcMain.handle("pi:chat-agent-activities", (_event, id: string) => piManager.getChatAgentActivities(id));
+  ipcMain.handle("pi:chat-agent-available-models", (_event, id: string) => piManager.getAvailableChatAgentModels(id));
+  ipcMain.handle("pi:chat-agent-history", (_event, id: string, sessionId: string, request?: import("../shared/chat-history.js").ChatHistoryRequest) =>
+    piManager.getChatAgentHistory(id, sessionId, request));
   ipcMain.handle("pi:remove-plan", (_event, id: string) => piManager.removePlan(id));
   ipcMain.handle("pi:control-plan", (_event, id: string, action: "pause" | "resume") => piManager.controlPlan(id, action));
   ipcMain.handle("pi:control-planning", (_event, id: string, action: "start" | "revise" | "approve" | "cancel" | "remove", revision: number) => piManager.controlPlanning(id, action, revision));
@@ -491,15 +498,7 @@ function registerIpc(): void {
   });
   ipcMain.handle("desktop:show-item", (_event, itemPath: string) => shell.showItemInFolder(itemPath));
   ipcMain.handle("desktop:show-generated", async (_event, kind: string, filename: string) => shell.showItemInFolder(await generatedFile(store.dataDir, kind, filename)));
-  ipcMain.handle("desktop:open-generated-link", async (_event, url: string) => {
-    const link = typeof url === "string" ? parseGeneratedLink(url) : undefined;
-    if (!link) throw new Error(t("Некорректная ссылка на медиафайл"));
-    const file = await generatedFile(store.dataDir, link.kind, link.filename);
-    // The original absolute path is historical. Open only the asset resolved
-    // inside current data, including results moved into their owning chat.
-    const error = await shell.openPath(file);
-    if (error) throw new Error(error);
-  });
+  ipcMain.handle("desktop:open-file-link", (_event, url: string) => openFileLink(store.dataDir, url, store.getInterfaceLanguage()));
 }
 
 async function initializeDesktop(): Promise<void> {

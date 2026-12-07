@@ -27,7 +27,7 @@ export function patchPiLensGrammarCache(source) {
 
 export async function applyPiLensGrammarCache(packageDir) {
   const { version } = JSON.parse(await readFile(path.join(packageDir, "package.json"), "utf8"));
-  if (version !== "4.5.1") throw new Error(`Pi Lens bridge targets 4.5.1, found ${version}`);
+  if (version !== "4.5.3") throw new Error(`Pi Lens bridge targets 4.5.3, found ${version}`);
 
   const entry = path.join(packageDir, "dist", "index.js");
   const source = new TextDecoder("utf-8", { fatal: true }).decode(await readFile(entry));

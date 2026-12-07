@@ -139,7 +139,7 @@ test("the app closes an approved document after verified checklist completion, n
 
 test("normal tools remain discoverable; direct and nested execution obey the live permission", () => {
   const f = fixture(), guard = f.handlers.get("tool_call");
-  for (const name of ["read", "grep", "find", "ls", "codemode", "web_search"]) assert.equal(planningToolAllowed(name), true);
+  for (const name of ["read", "grep", "find", "ls", "codemode", "web_search", "chat_history", "context_status"]) assert.equal(planningToolAllowed(name), true);
   for (const name of ["write", "edit", "bash", "powershell", "apply_patch", "manage_skills", "create_goal", "update_goal", "comfyui_run_workflow", "unknown_readonly_hint"]) {
     assert.equal(planningToolAllowed(name), false);
     for (const parentToolCallId of [undefined, "outer/1"]) assert.equal(guard({ toolName: name, input: {}, parentToolCallId }).block, true);

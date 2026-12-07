@@ -2,13 +2,18 @@ import { readFileSync } from "node:fs";
 
 /** Live desktop permissions are separate from the model's unchanged tool catalog. */
 function readConversationPermissions() {
-  const id = process.env.PI_DESKTOP_CONVERSATION_ID;
+  const agentId = process.env.PI_DESKTOP_CONVERSATION_ID;
+  const parentId = process.env.PI_DESKTOP_PARENT_CONVERSATION_ID;
+  const id = parentId || agentId;
   const file = process.env.PI_DESKTOP_GOAL_STATE_FILE;
   if (!id) return;
   if (!file) throw new Error("Desktop permissions unavailable; execution disabled.");
   const state = JSON.parse(readFileSync(file, "utf8"));
   const conversation = state.conversations?.find(item => item.id === id);
   if (!conversation) throw new Error("Conversation permissions unavailable; execution disabled.");
+  if (parentId && (conversation.archived || !conversation.agents?.some(agent => agent.sessionId === agentId
+    && (agent.provider !== conversation.provider || agent.model !== conversation.model))))
+    throw new Error("The agent is no longer connected to its parent chat.");
   return conversation;
 }
 export function readDesktopPlanning() {

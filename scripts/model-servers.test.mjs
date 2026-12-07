@@ -78,6 +78,20 @@ test("offline and unauthorized discovery responses never erase saved models or c
   }
 });
 
+test("agent availability checks the exact model and uses one authenticated listing per server", async t => {
+  const f = await fixture(t);
+  const { server } = await f.add();
+  const old = { provider: server.id, model: "old-model" };
+  const current = { provider: server.id, model: "new-model" };
+  f.state.ids = [current.model];
+  f.state.requests.length = 0;
+  assert.deepEqual(await f.store.availableChatAgentModels([old, current]), [current]);
+  assert.deepEqual(f.state.requests, [{ path: "/v1/models", auth: `Bearer ${f.state.key}` }]);
+  f.state.status = 503;
+  assert.deepEqual(await f.store.availableChatAgentModels([old, current]), []);
+  assert.deepEqual((await f.store.getModelServers())[0].models.map(model => model.id), [old.model]);
+});
+
 test("an authoritative empty model list clears stale choices and later loading restores them", async t => {
   const f = await fixture(t); await f.add();
   f.state.ids = [];

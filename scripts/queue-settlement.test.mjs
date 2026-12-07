@@ -13,6 +13,9 @@ import { accessLocked, accessTaskOpen, closeAccess } from "../shared/access.ts";
 
 // Exercise the actual controller methods without Electron, inference or a build.
 const source = readFileSync(new URL("../electron/pi-manager.ts", import.meta.url), "utf8");
+const agentHelpers = readFileSync(new URL("../shared/chat-agents.ts", import.meta.url), "utf8")
+  .replace('"./access.js"', JSON.stringify(new URL("../shared/access.ts", import.meta.url).href));
+const { chatAgentWorkAllowed, sameAgentModel } = await import(`data:text/javascript,${encodeURIComponent(stripTypeScriptTypes(agentHelpers))}`);
 function method(name, parameters, privateMethod = false, asynchronous = true) {
   const prefix = asynchronous ? "async " : "";
   const start = source.indexOf(`\n  ${privateMethod ? "private " : ""}${prefix}${name}(`);
@@ -21,7 +24,8 @@ function method(name, parameters, privateMethod = false, asynchronous = true) {
   assert.ok(start >= 0 && begin > start && end > begin, name);
   const body = stripTypeScriptTypes(`${prefix}function invoke(${parameters}) {${source.slice(begin, end)}\n}`);
   const bindings = { updatedPlan, isPlanComplete, confirmedPlanRevision, settleGoal, randomUUID, canContinuePlan, goalPrompt,
-    imageAttachmentPrompt: () => "", canResumeRun, isPlanning, approvedPlanning, planningToolAllowed, settlePlanning, accessLocked, accessTaskOpen, closeAccess };
+    imageAttachmentPrompt: () => "", canResumeRun, isPlanning, approvedPlanning, planningToolAllowed, settlePlanning, accessLocked, accessTaskOpen, closeAccess,
+    chatAgentWorkAllowed, sameAgentModel };
   return new Function(...Object.keys(bindings), `${body}; return invoke;`)(...Object.values(bindings));
 }
 const handle = method("handleEvent", "conversationId, event", true);
@@ -41,6 +45,30 @@ const controlGoal = method("controlGoal", "conversationId, action");
 const controlPlan = method("controlPlan", "conversationId, action");
 const resume = method("resumeConversation", "conversationId");
 const pausedWork = method("pausedWorkChanges", "conversationId, run", true, false);
+const deliverAgentCompletion = method("deliverChatAgentCompletion", "id, notification, parentRun", true);
+
+test("agent completion belongs to its chat and only continues its originating run", async () => {
+  const notification = { sessionId: randomUUID(), provider: "local", model: "helper", status: "done", result: "Verified" };
+  const sent = [];
+  const runtime = { activeRun: { startedAt: "original" }, rpc: { request: async (method, payload) => sent.push({ method, payload }) } };
+  const conversation = { provider: "local", model: "main", access: { mode: "full" }, agents: [notification] };
+  let queued = [];
+  const manager = { runtimes: new Map([["chat", runtime]]), planningTransitions: new Set(),
+    store: { getConversation: () => conversation, getQueuedPrompts: () => queued } };
+  await deliverAgentCompletion.call(manager, "chat", notification, "original");
+  queued = [{}];
+  await deliverAgentCompletion.call(manager, "chat", notification, "original");
+  queued = [];
+  await deliverAgentCompletion.call(manager, "chat", notification, "previous");
+  runtime.activeRun.completedAt = "finished";
+  await deliverAgentCompletion.call(manager, "chat", notification, "original");
+  conversation.agents = [];
+  await deliverAgentCompletion.call(manager, "chat", notification, "original");
+  assert.deepEqual(sent.map(({ method, payload }) => [method, payload.continueTurn]), [
+    ["desktop_chat_agent_result", true], ["desktop_chat_agent_result", false],
+    ["desktop_chat_agent_result", false], ["desktop_chat_agent_result", false],
+  ]);
+});
 
 test("terminal provider errors survive settlement and snapshot reload without an assistant body", async () => {
   const f = fixture(false);
@@ -149,6 +177,30 @@ function fixture(withWork = true) {
     settle: () => handle.call(host, "chat", { type: "agent_settled" }),
   };
 }
+
+test("settlement delivers the final file diff while its disk write is pending", async () => {
+  const f = fixture(false);
+  const diff = { additions: 2, deletions: 1, files: [{ path: "test.txt" }], incomplete: false };
+  f.runtime.diffTracker = { endRun: () => diff };
+  let releaseWrite;
+  const diskWrite = new Promise(resolve => { releaseWrite = resolve; });
+  let saved;
+  f.host.store.saveConversationRun = async (_id, run) => {
+    saved = run;
+    await diskWrite;
+  };
+  const settled = f.settle();
+  try {
+    await nextTick();
+    const event = f.events.find(({ event }) => event.type === "agent_settled")?.event;
+    assert.deepEqual(event?.run.diff, diff);
+    assert.deepEqual(saved?.diff, diff);
+    assert.equal(typeof event?.run.durationMs, "number");
+  } finally {
+    releaseWrite();
+    await settled;
+  }
+});
 
 for (const launching of [false, true]) {
   test(`a text-only goal turn schedules its next step (launch still pending: ${launching})`, async () => {
@@ -309,9 +361,16 @@ test("Stop while a tool is running prevents queue dispatch, even after a success
   assert.deepEqual(f.requests, ["abort"]);
 });
 
-test("Stop during final diff collection also retains queued prompts", async () => {
+test("Stop while the final diff is being saved also retains queued prompts", async () => {
   const f = fixture();
-  f.runtime.diffTracker = { async endRun() { await abort.call(f.host, "chat"); return {}; } };
+  f.runtime.diffTracker = { endRun() { return { additions: 0, deletions: 0, files: [], incomplete: false }; } };
+  let stopped = false;
+  f.host.store.saveConversationRun = async (_id, run) => {
+    if (run.diff && !stopped) {
+      stopped = true;
+      await abort.call(f.host, "chat");
+    }
+  };
   await f.answer("stop");
   await f.settle();
   assert.equal(f.queue().length, 2);

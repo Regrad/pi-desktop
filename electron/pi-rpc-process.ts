@@ -28,6 +28,10 @@ export interface PiRpcProcessOptions {
   planExtensionPath?: string;
   planningExtensionPath?: string;
   notebookExtensionPath?: string;
+  chatHistoryExtensionPath?: string;
+  chatAgentsExtensionPath?: string;
+  contextStatusExtensionPath?: string;
+  generationSpeedExtensionPath?: string;
   skillsExtensionPath?: string;
   skillsProject?: boolean;
   browserExtensionPath?: string;
@@ -37,6 +41,7 @@ export interface PiRpcProcessOptions {
   appRoot?: string;
   isolatedExtensions?: string[];
   environment?: Record<string, string>;
+  delegatedAgent?: boolean;
   mcpEntryPath: string;
   mcpDirectTools: string[];
   onEvent: (event: JsonObject) => void;
@@ -62,7 +67,9 @@ export class PiRpcProcess {
       this.options.skillsExtensionPath,
       ...(this.options.appRoot ? ['builtin:codemode', path.join(this.options.appRoot, 'resources', 'tool-routing', 'index.js')] : []),
       this.options.goalExtensionPath, this.options.planExtensionPath,
-      this.options.notebookExtensionPath, this.options.browserExtensionPath,
+      this.options.notebookExtensionPath, this.options.chatHistoryExtensionPath, this.options.chatAgentsExtensionPath, this.options.contextStatusExtensionPath,
+      this.options.generationSpeedExtensionPath,
+      this.options.browserExtensionPath,
       this.options.appTestingExtensionPath,
       // Trim accumulated request image bytes last, over the finished message list.
       this.options.imageBudgetExtensionPath,
@@ -75,6 +82,7 @@ export class PiRpcProcess {
       model: this.options.model, thinkingLevel: this.options.thinkingLevel,
       appendSystemPrompt: this.options.appendSystemPrompt,
       builtinPromptDisabled: this.options.builtinPromptDisabled,
+      delegatedAgent: this.options.delegatedAgent,
       extensions, isolated: Boolean(this.options.isolatedExtensions),
     };
     const args = [this.options.enginePath];

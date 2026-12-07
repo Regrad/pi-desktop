@@ -58,7 +58,7 @@ function fixture(initial = access.defaultAccess(), planning) {
 test("the same gate protects direct and nested writes; plan mode remains independent", async () => {
   const f = fixture();
   const call = (name, input = {}) => f.handlers.get("tool_call")({ toolName: name, input });
-  for (const name of ["read", "grep", "find", "ls", "web_search", "codemode", "request_changes"]) assert.equal(call(name), undefined, name);
+  for (const name of ["read", "grep", "find", "ls", "web_search", "chat_history", "context_status", "codemode", "request_changes"]) assert.equal(call(name), undefined, name);
   for (const name of ["write", "edit", "bash", "powershell", "mcp", "media_generate_3d", "update_checklist", "create_goal"]) {
     assert.equal(call(name, name === "update_checklist" ? { execution: "active" } : {}).block, true, name);
   }

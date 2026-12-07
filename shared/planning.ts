@@ -62,12 +62,13 @@ export function completePlanning(params: Record<string, unknown>, state?: Conver
   return { ...state!, phase: "completed", revision: state!.revision + 1, updatedAt: new Date().toISOString() };
 }
 
-const reads = new Set(["read", "grep", "find", "ls", "get_goal", "codemode", "web_search", "media_status", "media_list_attachments", "comfyui_status", "comfyui_list_attachments"]);
+const reads = new Set(["read", "grep", "find", "ls", "get_goal", "codemode", "web_search", "chat_history", "context_status", "media_status", "media_list_attachments", "comfyui_status", "comfyui_list_attachments"]);
 const browserReads = new Set(["list", "open", "navigate", "select", "state", "snapshot", "screenshot", "logs", "wait", "viewport", "viewport-reset", "scroll", "back", "forward", "reload", "zoom", "show", "hide"]);
 const navigationReads = new Set(["definition", "typeDefinition", "declaration", "references", "hover", "signatureHelp", "documentSymbol", "findSymbol", "workspaceSymbol", "implementation", "prepareCallHierarchy", "incomingCalls", "outgoingCalls", "capabilities"]);
 /** Deny unknown tools and argument-dependent writes, even when called through another tool. */
 export function planningToolAllowed(name: string, input: Record<string, unknown> = {}): boolean {
   if (reads.has(name)) return true;
+  if (name === "chat_agents") return true; // The delegated worker enforces the same live read-only access.
   if (name === "update_implementation_plan") return true;
   if (["update_notebook", "update_checklist"].includes(name)) return Object.keys(input).length === 0;
   if (name === "browser") return browserReads.has(String(input.action));

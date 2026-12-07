@@ -65,7 +65,7 @@ try {
         additionalExtensionPaths: options.extensions || [],
         disabledBuiltinExtensions: ["mcp"],
         extensionFactories: [...builtInExtensions, desktopContextExtension, createWebSearch(agentDir)],
-        noExtensions: options.isolated, noSkills: options.isolated,
+        noExtensions: options.isolated || options.delegatedAgent, noSkills: options.isolated,
         noPromptTemplates: options.isolated, noThemes: options.isolated,
         noContextFiles: options.isolated,
         appendSystemPrompt,

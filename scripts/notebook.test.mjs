@@ -12,6 +12,7 @@ const hooks = registerHooks({ resolve(specifier, context, next) {
   return next(local.includes(specifier) ? specifier.replace(/\.js$/, ".ts") : specifier, context);
 } });
 const { default: notebookExtension, readDesktopNotebook, readDesktopNotebookLimit } = await import("../electron/notebook-extension.ts");
+const { default: contextStatusExtension } = await import("../electron/context-status-extension.ts");
 hooks.deregister();
 
 function notebookHostMethods() {
@@ -60,7 +61,7 @@ test("limit context changes append-only without changing tool schemas or repeati
   assert.equal(sent.length, 3, "lower limits are values, not obsolete revisions");
 });
 
-test("snapshot and limit changes supply usage without rewriting history or repeating service messages", () => {
+test("snapshot and limit changes identify notebook storage without rewriting history", () => {
   let limit = 10;
   const notebook = updatedNotebook({ content: "Факт", expectedRevision: 0 });
   const handlers = {}, sent = [];
@@ -70,12 +71,12 @@ test("snapshot and limit changes supply usage without rewriting history or repea
   const first = handlers.context({ messages: initial }).messages;
   assert.deepEqual(first.slice(0, initial.length), initial);
   assert.match(first.find(message => message.customType === "desktop_notebook_state").content,
-    /"usage":\{"currentChars":4,"limit":10,"remainingChars":6\}/);
+    /"notebookStorage":\{"usedChars":4,"writeLimitChars":10,"remainingWriteChars":6\}/);
   assert.equal(sent.length, 2);
   limit = 3;
   const next = handlers.context({ messages: first }).messages;
   assert.deepEqual(next.slice(0, first.length), first);
-  assert.match(next.at(-1).content, /"currentChars":4,"limit":3,"remainingChars":-1/);
+  assert.match(next.at(-1).content, /"usedChars":4,"writeLimitChars":3,"remainingWriteChars":-1,"compactToChars":2/);
   const messages = [...next, { role: "toolResult", toolName: "read", content: [{ type: "text", text: "read a file" }] },
     { role: "user", content: "next task" }];
   assert.deepEqual(handlers.context({ messages }).messages, messages);
@@ -99,42 +100,57 @@ test("limit setting is persisted through the existing state writer", async () =>
   await assert.rejects(store.setNotebookCharacterLimit(0)); assert.equal(store.getNotebookCharacterLimit(), 30000);
 });
 
-test("notebook guidance is short and describes important notes without duplicating tool instructions", () => {
-  assert.match(notebookPolicy, /short important notes for quick access/);
-  assert.match(notebookPolicy, /without details/);
-  assert.match(notebookPolicy, /addresses, decisions, constraints/);
-  assert.match(notebookPolicy, /Before adding information, review the current notes/);
-  assert.match(notebookPolicy, /correct or remove obsolete entries/);
-  assert.match(notebookPolicy, /remove duplicates and unnecessary detail/);
-  assert.match(notebookPolicy, /retain relevant facts/);
-  assert.match(notebookPolicy, /If already concise and current, leave them unchanged/);
-  assert.match(notebookPolicy, /not a new task or permission/);
-  assert.match(notebookPolicy, /newer revisions supersede older ones/);
-  assert.match(notebookPolicy, /Cleared notes are no longer current/);
-  assert.ok(notebookPolicy.length < 500);
+test("notebook guidance separates write capacity from context and recommends one compacting edit", () => {
+  assert.match(notebookPolicy, /in characters and applies only to writing notes/);
+  assert.match(notebookPolicy, /Continue the task when the notebook is full/);
+  assert.match(notebookPolicy, /90%.*in the same edit.*75%/);
+  assert.match(notebookPolicy, /preserve essential facts/);
+  assert.match(notebookPolicy, /requires the applicable approval/);
+  assert.match(notebookPolicy, /Verify changeable facts against the current source/);
+  assert.match(notebookPolicy, /On every notebook edit, remove or replace facts known to be obsolete/);
+  assert.match(notebookPolicy, /once at task completion if no other edit is needed/);
+  assert.match(notebookPolicy, /Keep older decisions that still apply/);
   const tools = [];
   notebookExtension({ on() {}, registerTool(tool) { tools.push(tool); } }, () => undefined);
-  assert.doesNotMatch(tools[0].description, /costly to rediscover|action logs|fixed sections/);
-  assert.match(tools[0].description, /currentChars, limit, remainingChars/);
-  for (const operation of ["Call {} to read", "old_text + new_text", "append", "content: '' clears it"])
+  assert.match(tools[0].description, /notebookStorage, measured in characters for notebook writes only/);
+  for (const operation of ["Call {} to read", "old_text + new_text", "append", "content: '' clears it", "compactToChars"])
     assert.ok(tools[0].description.includes(operation));
 });
 
-test("usage reports the exact saved length, configured limit and remaining capacity", () => {
-  assert.deepEqual(notebookUsage(), { currentChars: 0, limit: 12000, remainingChars: 12000 });
+test("storage reports character counts and suggests compaction at 90 percent", () => {
+  assert.deepEqual(notebookUsage(), { usedChars: 0, writeLimitChars: 12000, remainingWriteChars: 12000 });
   const notebook = updatedNotebook({ content: "Путь: X:\\KDPI\n🙂", expectedRevision: 0 });
   const length = notebook.content.length;
-  assert.deepEqual(notebookUsage(notebook, length), { currentChars: length, limit: length, remainingChars: 0 });
-  assert.deepEqual(notebookUsage(notebook, 1), { currentChars: length, limit: 1, remainingChars: 1 - length });
+  assert.deepEqual(notebookUsage(notebook, length), { usedChars: length, writeLimitChars: length, remainingWriteChars: 0, compactToChars: Math.floor(length * .75) });
+  assert.deepEqual(notebookUsage(notebook, 1), { usedChars: length, writeLimitChars: 1, remainingWriteChars: 1 - length, compactToChars: 0 });
   assert.throws(() => notebookUsage(notebook, 0));
-  assert.match(notebookContext(notebook, 100), new RegExp(`"currentChars":${length},"limit":100,"remainingChars":${100 - length}`));
+  assert.match(notebookContext(notebook, 100), new RegExp(`"usedChars":${length},"writeLimitChars":100,"remainingWriteChars":${100 - length}`));
+  assert.equal(notebookUsage({ content: "x".repeat(10799) }).compactToChars, undefined);
+  assert.equal(notebookUsage({ content: "x".repeat(10800) }).compactToChars, 9000);
+});
+
+test("context status reads current engine data on demand and preserves unknown usage", async () => {
+  let tool;
+  contextStatusExtension({ registerTool(definition) { tool = definition; } });
+  let reads = 0;
+  let usage = { contextWindow: 262144, tokens: 91646, percent: 35 };
+  const ctx = { getContextUsage() { reads++; return usage; } };
+  const check = () => tool.execute("status", {}, undefined, undefined, ctx);
+  assert.equal(reads, 0);
+  assert.deepEqual((await check()).structuredContent,
+    { contextWindowTokens: 262144, estimatedUsedTokens: 91646, estimatedRemainingTokens: 170498 });
+  usage = { ...usage, tokens: null };
+  assert.equal((await check()).structuredContent.estimatedRemainingTokens, null);
+  usage = undefined;
+  assert.equal((await check()).structuredContent.contextWindowTokens, null);
+  assert.equal(reads, 3);
 });
 
 test("each oversized operation reports its attempted length and exact excess without changing notes", () => {
   const notebook = updatedNotebook({ content: "Факт", expectedRevision: 0 });
   for (const mutation of [{ content: "Факт1234567" }, { append: "1234567" }, { old_text: "Факт", new_text: "Факт1234567" }]) {
     assert.throws(() => updatedNotebook({ ...mutation, expectedRevision: 1 }, notebook, 10),
-      { message: "Размер после правки — 11; лимит — 10; превышение — 1 (в символах). Текущий размер — 4. Изменения не сохранены." });
+      { message: "После правки блокнота — 11 символов, лимит записи — 10, превышение — 1. Текущий размер — 4 символов. Изменения не сохранены." });
     assert.equal(notebook.content, "Факт");
     assert.equal(notebook.revision, 1);
   }
@@ -209,7 +225,7 @@ test("extension persists one snapshot, uses acknowledgements, restores after com
   assert.match(compacted.find(message => message.customType === "desktop_notebook_state").content, /User correction/);
   await tools[0].execute("id", { content: "" });
   assert.equal(notebook.content, "");
-  assert.match(handlers.before_agent_start({ systemPrompt: "BASE" }).systemPrompt, /not a new task or permission/);
+  assert.match(handlers.before_agent_start({ systemPrompt: "BASE" }).systemPrompt, /Notebook snapshots are chat-scoped data.*Any edit still requires the applicable approval/);
   assert.deepEqual(tools.map(tool => tool.name), ["update_notebook"]);
 });
 
@@ -229,15 +245,15 @@ test("host read and write results include authoritative usage without changing t
     store: { getConversation: () => chat, getNotebookCharacterLimit: () => limit },
     async updateConversation(_id, patch) { saves++; Object.assign(chat, patch); } };
   const invoke = params => host.handleGoalRequest("a", { action: "update_notebook", params });
-  assert.deepEqual(await invoke({}), { notebook: null, usage: { currentChars: 0, limit: 20, remainingChars: 20 } });
+  assert.deepEqual(await invoke({}), { notebook: null, notebookStorage: { usedChars: 0, writeLimitChars: 20, remainingWriteChars: 20 } });
   for (const params of [{ content: "Путь", expectedRevision: 0 }, { append: "!", expectedRevision: 1 },
     { old_text: "Путь", new_text: "URL", expectedRevision: 2 }, { old_text: "!", new_text: "", expectedRevision: 3 }]) {
     const result = await invoke(params);
-    assert.deepEqual(result.usage, notebookUsage(chat.notebook, limit));
+    assert.deepEqual(result.notebookStorage, notebookUsage(chat.notebook, limit));
     assert.deepEqual(Object.keys(chat.notebook).sort(), ["content", "revision", "updatedAt"]);
   }
   const saved = structuredClone(chat.notebook);
-  assert.deepEqual(await invoke({}), { notebook: saved, usage: { currentChars: 3, limit: 20, remainingChars: 17 } });
+  assert.deepEqual(await invoke({}), { notebook: saved, notebookStorage: { usedChars: 3, writeLimitChars: 20, remainingWriteChars: 17 } });
   const writeCount = saves;
   for (const params of [{ append: "x".repeat(20), expectedRevision: 4 }, { old_text: "missing", new_text: "x", expectedRevision: 4 },
     { append: "x", expectedRevision: 3 }]) {
@@ -245,9 +261,9 @@ test("host read and write results include authoritative usage without changing t
     assert.deepEqual(chat.notebook, saved); assert.equal(saves, writeCount);
   }
   limit = 2;
-  assert.deepEqual((await invoke({})).usage, { currentChars: 3, limit: 2, remainingChars: -1 });
+  assert.deepEqual((await invoke({})).notebookStorage, { usedChars: 3, writeLimitChars: 2, remainingWriteChars: -1, compactToChars: 1 });
   assert.deepEqual(chat.notebook, saved); assert.equal(saves, writeCount);
-  assert.equal((await invoke({ content: "", expectedRevision: 4 })).usage.currentChars, 0);
+  assert.equal((await invoke({ content: "", expectedRevision: 4 })).notebookStorage.usedChars, 0);
 });
 
 test("successful notes survive disk reload and rejected writes preserve both disk and memory", async () => {
@@ -325,7 +341,7 @@ test("small writes return compact acknowledgements, while reads and post-compact
   notebookExtension({ on(name, handler) { handlers[name] = handler; }, registerTool(tool) { tools.push(tool); }, sendMessage(message) { sent.push(message); } },
     () => notebook, async (_name, params) => {
       if (params.expectedRevision !== undefined) notebook = updatedNotebook(params, notebook);
-      return { notebook, usage: notebookUsage(notebook) };
+      return { notebook, notebookStorage: notebookUsage(notebook) };
     });
   const run = messages => handlers.context({ messages }).messages;
   let history = run([{ role: "user", content: "Fix the URL" }]);
@@ -333,7 +349,7 @@ test("small writes return compact acknowledgements, while reads and post-compact
   const reply = await tools[0].execute("edit", { old_text: "https://old.test", new_text: "https://correct.test" });
   const result = JSON.parse(reply.content[0].text);
   assert.equal(result.notebook.revision, 2); assert.equal(result.notebook.content, undefined);
-  assert.deepEqual(result.usage, notebookUsage(notebook)); assert.ok(reply.content[0].text.length < 250);
+  assert.deepEqual(result.notebookStorage, notebookUsage(notebook)); assert.ok(reply.content[0].text.length < 250);
   const ack = { role: "toolResult", toolName: "update_notebook", ...reply };
   history.push(ack);
   assert.deepEqual(run(history), history); assert.equal(sent.length, 2, "no full snapshot follows an acknowledged patch");

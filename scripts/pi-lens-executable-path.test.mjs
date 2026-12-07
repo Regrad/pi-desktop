@@ -40,7 +40,7 @@ test("installed physical ast-grep binary actually runs after path resolution", (
 test("the bundled launcher retains the fix without stall instrumentation", async () => {
   const source = await readFile("node_modules/pi-lens/dist/index.js", "utf8");
   assert.equal(patchPiLensExecutablePath(source), source);
-  assert.match(source, /command = desktopPhysicalExecutable\(command\)/);
+  assert.match(source, /planServerLaunch\(desktopPhysicalExecutable\(spawnCommand\), spawnArgs, cwd, env\)/);
   assert.doesNotMatch(source, /desktopStall|desktop-analysis\/stall-probe\.mjs/);
   assert.throws(() => patchPiLensExecutablePath("changed upstream"), /anchor changed/);
   const installer = await readFile("resources/pi-lens/grammar-cache-patch.mjs", "utf8");

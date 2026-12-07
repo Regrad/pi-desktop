@@ -41,6 +41,8 @@ import type {
 } from "../shared/types.js";
 import { DataStore } from "./data-store.js";
 import { PiRpcProcess } from "./pi-rpc-process.js";
+import { ChatAgents } from "./chat-agents.js";
+import { chatAgentWorkAllowed, sameAgentModel, type ChatAgentCompletion, type ChatAgentControl } from "../shared/chat-agents.js";
 import {
   RunDiffTracker,
   type ModelFileMutation,
@@ -79,8 +81,7 @@ interface RuntimeRecord {
   rpc: PiRpcProcess;
   snapshot?: ConversationSnapshot;
   diffTracker?: RunDiffTracker;
-  diffRefresh?: Promise<void>;
-  diffRefreshQueued?: boolean;
+  lastLiveDiffSaveAt?: number;
   extensionUi: ExtensionUiState;
   extensionErrors: ExtensionState["errors"];
   eventQueue: Promise<void>;
@@ -151,6 +152,7 @@ function preserveKnownContextUsage(
 }
 
 export class PiManager {
+  private readonly chatAgents: ChatAgents;
   private readonly planningTransitions = new Set<string>();
   private readonly planningWrites = new Set<string>();
   private readonly historyMutations = new Set<string>();
@@ -179,7 +181,42 @@ export class PiManager {
     private readonly cancelBrowserRequests?: (conversationId: string) => void,
     private readonly appTestingRequest?: (conversationId: string, params: JsonObject) => Promise<unknown>,
     private readonly disposeAppTest?: (conversationId: string) => Promise<void>,
-  ) {}
+  ) {
+    this.chatAgents = new ChatAgents(store, app.getAppPath(),
+      (id, changes) => this.updateConversation(id, changes),
+      id => this.runtimes.get(id)?.snapshot?.models,
+      (id, activity, mutation) => {
+        if (isModelFileMutation(mutation)) this.runtimes.get(id)?.diffTracker?.recordModelMutation(mutation);
+        if (activity) this.publish("pi:event", { conversationId: id, event: { type: "desktop_chat_agent", activity } });
+      }, (id, notification, parentRun) => { void this.deliverChatAgentCompletion(id, notification, parentRun); });
+  }
+
+  private async deliverChatAgentCompletion(id: string, notification: ChatAgentCompletion, parentRun?: string): Promise<void> {
+    const runtime = this.runtimes.get(id);
+    if (!runtime) return;
+    try {
+      const conversation = this.store.getConversation(id);
+      if (conversation.archived || sameAgentModel(notification, conversation)
+        || !conversation.agents?.some(agent => agent.sessionId === notification.sessionId && sameAgentModel(agent, notification))) return;
+      await runtime.rpc.request("desktop_chat_agent_result", {
+        notification,
+        continueTurn: Boolean(parentRun && runtime.activeRun?.startedAt === parentRun && !runtime.activeRun.completedAt)
+          && !runtime.runAborted && !runtime.activeRun?.pause && !this.planningTransitions.has(id)
+          && !this.store.getQueuedPrompts(id).length
+          && chatAgentWorkAllowed(conversation.access),
+      });
+    } catch (error) {
+      if (this.runtimes.get(id) === runtime) this.publish("pi:event", {
+        conversationId: id,
+        event: { type: "desktop_persistence_error", error: `Ответ агента остался в его чате: ${String(error)}` },
+      });
+    }
+  }
+
+  controlChatAgent(id: string, command: ChatAgentControl) { return this.chatAgents.control(id, command); }
+  getChatAgentActivities(id: string) { return this.chatAgents.activities(id); }
+  getAvailableChatAgentModels(id: string) { return this.chatAgents.availableModels(id); }
+  getChatAgentHistory(id: string, sessionId: string, request?: ChatHistoryRequest) { return this.chatAgents.history(id, sessionId, request); }
 
   private publish(channel: string, payload: unknown): void {
     this.getWindow()?.webContents.send(channel, payload);
@@ -523,8 +560,7 @@ export class PiManager {
       runtime.runStopReason = undefined;
       runtime.runError = undefined;
       runtime.runAborted = false;
-      runtime.diffRefresh = undefined;
-      runtime.diffRefreshQueued = false;
+      runtime.lastLiveDiffSaveAt = undefined;
       if (runtime.snapshot)
         runtime.snapshot.run = structuredClone(runtime.activeRun);
       await this.store.saveConversationRun(conversationId, runtime.activeRun);
@@ -554,7 +590,7 @@ export class PiManager {
     }
     if (!runtime.diffTracker) {
       runtime.diffTracker = RunDiffTracker.start(workspacePaths, {
-        onLiveChange: () => this.queueLiveDiffRefresh(conversationId, runtime),
+        onLiveChange: () => this.publishLiveDiff(conversationId, runtime),
       });
       startedDiffTracker = true;
     }
@@ -807,7 +843,7 @@ export class PiManager {
     const cancellation = runtime ? runtime.rpc.request("abort") : Promise.resolve();
     const persistence = Object.keys(changes).length ? this.updateConversation(conversationId, changes) : Promise.resolve();
     const runPersistence = runtime?.activeRun?.interruption ? this.store.saveConversationRun(conversationId, runtime.activeRun) : Promise.resolve();
-    await Promise.all([cancellation, persistence, runPersistence]);
+    await Promise.all([cancellation, persistence, runPersistence, this.chatAgents?.stopChat(conversationId)]);
   }
 
   private pausedWorkChanges(conversationId: string, run?: ConversationRun): Partial<ConversationRecord> {
@@ -1111,6 +1147,11 @@ export class PiManager {
   }
 
   private async handleGoalRequest(conversationId: string, request: JsonObject): Promise<unknown> {
+    if (request.action === "chat_agents") {
+      const runtime = this.runtimes.get(conversationId);
+      if (!runtime || runtime.runAborted || runtime.activeRun?.pause) throw new Error("Текущий ответ остановлен.");
+      return this.chatAgents.request(conversationId, (request.params ?? {}) as JsonObject, runtime.activeRun?.startedAt);
+    }
     const planning = this.store.getConversation(conversationId).planning;
     if (request.action === "request_changes") {
       const params = request.params as JsonObject | undefined;
@@ -1158,7 +1199,7 @@ export class PiManager {
       const reading = !params || ["content", "append", "old_text", "new_text"].every(key => params[key] === undefined);
       const notebook = reading ? this.store.getConversation(conversationId).notebook ?? null
         : await this.saveNotebook(conversationId, params!.content, params!.expectedRevision, params!);
-      return { notebook, usage: notebookUsage(notebook ?? undefined, this.store.getNotebookCharacterLimit()) };
+      return { notebook, notebookStorage: notebookUsage(notebook ?? undefined, this.store.getNotebookCharacterLimit()) };
     }
     if (request.action === "desktop_app") {
       if (!this.appTestingRequest || !request.params || typeof request.params !== "object") throw new Error("Локальное тестирование недоступно.");
@@ -1327,10 +1368,12 @@ export class PiManager {
         provider,
         model: modelId,
       });
+      await this.chatAgents.control(conversationId, { action: "disconnect", provider, model: modelId });
       return (await this.previewConversation(updated)).state;
     }
     await runtime.rpc.request("set_model", { provider, modelId });
     await this.updateConversation(conversationId, { provider, model: modelId });
+    await this.chatAgents.control(conversationId, { action: "disconnect", provider, model: modelId });
     return this.refreshState(conversationId, runtime);
   }
 
@@ -1554,6 +1597,8 @@ export class PiManager {
 
   async shutdown(): Promise<void> {
     this.openingPreview?.abort();
+    for (const runtime of this.runtimes.values()) runtime.runAborted = true;
+    const agentsStopped = this.chatAgents.shutdown();
     await stopSessionReads();
     for (const id of new Set([...this.startingRuntimes.keys(), ...this.runtimes.keys()])) this.invalidateStartup(id);
     await Promise.all(
@@ -1573,9 +1618,7 @@ export class PiManager {
         return void (runtime.diffTracker = undefined);
       }),
     );
-    await Promise.all(
-      [...this.runtimes.values()].map((runtime) => runtime.rpc.stop()),
-    );
+    await Promise.all([agentsStopped, ...[...this.runtimes.values()].map(runtime => runtime.rpc.stop())]);
     this.runtimes.clear();
   }
 
@@ -1836,6 +1879,9 @@ export class PiManager {
       planExtensionPath: fileURLToPath(new URL("./plan-extension.js", import.meta.url)),
       planningExtensionPath: fileURLToPath(new URL("./planning-extension.js", import.meta.url)),
       notebookExtensionPath: fileURLToPath(new URL("./notebook-extension.js", import.meta.url)),
+      chatHistoryExtensionPath: fileURLToPath(new URL("./chat-history-extension.js", import.meta.url)),
+      chatAgentsExtensionPath: fileURLToPath(new URL("./chat-agents-extension.js", import.meta.url)),
+      contextStatusExtensionPath: fileURLToPath(new URL("./context-status-extension.js", import.meta.url)),
       skillsExtensionPath: fileURLToPath(new URL("./skills-extension.js", import.meta.url)),
       skillsProject: Boolean(project),
       browserExtensionPath: this.browserRequest ? fileURLToPath(new URL("./browser-extension.js", import.meta.url)) : undefined,
@@ -1883,6 +1929,7 @@ export class PiManager {
       onExit: (error) => {
         if (this.runtimes.get(conversation.id) !== record) return;
         this.runtimes.delete(conversation.id);
+        void this.chatAgents.stopChat(conversation.id);
         void this.handleRuntimeExit(conversation.id, record, error).catch(
           (exitError) => {
             this.publish("pi:event", {
@@ -2049,8 +2096,7 @@ export class PiManager {
       if (!runtime.activeRun || runtime.activeRun.completedAt) {
         runtime.activeRun = { startedAt: new Date().toISOString() };
         runtime.runAborted = false;
-        runtime.diffRefresh = undefined;
-        runtime.diffRefreshQueued = false;
+        runtime.lastLiveDiffSaveAt = undefined;
         await this.store.saveConversationRun(conversationId, runtime.activeRun);
       }
       if (runtime.snapshot)
@@ -2068,11 +2114,13 @@ export class PiManager {
         : new Date().toISOString();
       await this.updateConversation(conversationId, { status: "idle", resultUnseen: unreadResult });
       const messagePatch = await this.refreshRuntimeSnapshot(runtime);
-      // Трекер переиспользуется между запусками: не закрываем и не сбрасываем.
-      const tracker = runtime.diffTracker;
-      await runtime.diffRefresh;
-      runtime.diffRefresh = undefined;
-      runtime.diffRefreshQueued = false;
+      let diff: ConversationRun["diff"];
+      let diffError: string | undefined;
+      try {
+        diff = runtime.diffTracker?.endRun();
+      } catch (error) {
+        diffError = error instanceof Error ? error.message : String(error);
+      }
       if (runtime.activeRun && !runtime.activeRun.completedAt) {
         const completedAt = new Date().toISOString();
         runtime.activeRun = {
@@ -2083,10 +2131,11 @@ export class PiManager {
           durationMs:
             Date.parse(completedAt) - Date.parse(runtime.activeRun.startedAt),
         };
-        await this.store.saveConversationRun(conversationId, runtime.activeRun);
-        if (runtime.snapshot)
-          runtime.snapshot.run = structuredClone(runtime.activeRun);
       }
+      if (runtime.activeRun && (diff || diffError))
+        runtime.activeRun = { ...runtime.activeRun, diff: diff ?? runtime.activeRun.diff, diffError };
+      if (runtime.snapshot && runtime.activeRun)
+        runtime.snapshot.run = structuredClone(runtime.activeRun);
       this.publish("pi:event", {
         conversationId,
         event: {
@@ -2100,37 +2149,13 @@ export class PiManager {
           extensionState: runtime.snapshot?.extensionState,
         },
       });
-      if (tracker) {
-        try {
-          const diff = await tracker.endRun();
-          if (runtime.activeRun) {
-            runtime.activeRun = { ...runtime.activeRun, diff };
-            await this.store.saveConversationRun(
-              conversationId,
-              runtime.activeRun,
-            );
-            if (runtime.snapshot)
-              runtime.snapshot.run = structuredClone(runtime.activeRun);
-          }
-          this.publish("pi:event", {
-            conversationId,
-            event: { type: "desktop_run_diff", diff, run: runtime.activeRun },
-          });
-        } catch (error) {
-          const message =
-            error instanceof Error ? error.message : String(error);
-          if (runtime.activeRun) {
-            runtime.activeRun = { ...runtime.activeRun, diffError: message };
-            await this.store.saveConversationRun(
-              conversationId,
-              runtime.activeRun,
-            );
-          }
-          this.publish("pi:event", {
-            conversationId,
-            event: { type: "desktop_diff_error", error: message },
-          });
-        }
+      if (diffError) this.publish("pi:event", {
+        conversationId, event: { type: "desktop_diff_error", error: diffError },
+      });
+      if (runtime.activeRun) {
+        await this.store.saveConversationRun(conversationId, runtime.activeRun).catch(error => {
+          this.publish("pi:event", { conversationId, event: { type: "desktop_persistence_error", error: String(error) } });
+        });
       }
       runtime.liveMessage = undefined;
       runtime.liveTools = {};
@@ -2292,7 +2317,6 @@ export class PiManager {
         isModelFileMutation(event.desktopFileMutation)
       ) {
         runtime.diffTracker.recordModelMutation(event.desktopFileMutation);
-        this.queueLiveDiffRefresh(conversationId, runtime);
       }
     } else if (event.type === "queue_update" && runtime.snapshot) {
       const steeringMessages = Array.isArray(event.steering)
@@ -2360,53 +2384,32 @@ export class PiManager {
     this.publish("pi:event", { conversationId, event });
   }
 
-  private queueLiveDiffRefresh(
+  private publishLiveDiff(
     conversationId: string,
     runtime: RuntimeRecord,
   ): void {
     const tracker = runtime.diffTracker;
-    if (!tracker) return;
-    runtime.diffRefreshQueued = true;
-    if (runtime.diffRefresh) return;
-    runtime.diffRefresh = (async () => {
-      let lastPersistedAt = 0;
-      while (runtime.diffRefreshQueued) {
-        runtime.diffRefreshQueued = false;
-        if (runtime.diffTracker !== tracker || runtime.activeRun?.completedAt)
-          return;
-        const diff = await tracker.live();
-        if (runtime.diffTracker !== tracker || runtime.activeRun?.completedAt)
-          return;
-        if (runtime.activeRun) {
-          runtime.activeRun = { ...runtime.activeRun, diff };
-          const now = Date.now();
-          if (now - lastPersistedAt >= LIVE_DIFF_PERSIST_INTERVAL_MS) {
-            lastPersistedAt = now;
-            await this.store.saveConversationRun(
-              conversationId,
-              runtime.activeRun,
-            );
-          }
-          if (runtime.snapshot)
-            runtime.snapshot.run = structuredClone(runtime.activeRun);
-        }
-        this.publish("pi:event", {
-          conversationId,
-          event: {
-            type: "desktop_run_diff",
-            diff,
-            run: runtime.activeRun,
-            live: true,
-          },
+    const activeRun = runtime.activeRun;
+    if (!tracker || !activeRun || activeRun.completedAt) return;
+    try {
+      const diff = tracker.live();
+      const run = { ...activeRun, diff };
+      runtime.activeRun = run;
+      if (runtime.snapshot) runtime.snapshot.run = structuredClone(run);
+      this.publish("pi:event", {
+        conversationId,
+        event: { type: "desktop_run_diff", diff, run, live: true },
+      });
+      const now = Date.now();
+      if (now - (runtime.lastLiveDiffSaveAt ?? 0) >= LIVE_DIFF_PERSIST_INTERVAL_MS) {
+        runtime.lastLiveDiffSaveAt = now;
+        void this.store.saveConversationRun(conversationId, run).catch(error => {
+          console.warn("Live run diff save failed:", error);
         });
       }
-    })()
-      .catch((error) => {
-        console.warn("Live run diff refresh failed:", error);
-      })
-      .finally(() => {
-        runtime.diffRefresh = undefined;
-      });
+    } catch (error) {
+      console.warn("Live run diff refresh failed:", error);
+    }
   }
 
   private async handleRuntimeExit(
@@ -2663,10 +2666,13 @@ export class PiManager {
     conversationId: string,
     changes: Partial<ConversationRecord>,
   ): Promise<ConversationRecord> {
-    const updated = await this.store.updateConversation(
+    const save = this.store.updateConversation(
       conversationId,
       changes,
     );
+    if (Object.hasOwn(changes, "access") && !chatAgentWorkAllowed(changes.access))
+      void this.chatAgents.stopChat(conversationId);
+    const updated = await save;
     const runtime = this.runtimes.get(conversationId);
     if (runtime?.snapshot) runtime.snapshot.conversation = updated;
     this.publish("desktop:conversation-changed", updated);
@@ -2684,11 +2690,12 @@ export class PiManager {
         goal: { ...goal, status: "paused", updatedAt: new Date().toISOString() },
       });
     const runtime = this.runtimes.get(conversationId);
-    if (!runtime) return;
     this.runtimes.delete(conversationId);
-    runtime.diffTracker?.close();
-    runtime.diffTracker = undefined;
-    await runtime.rpc.stop();
+    if (runtime) {
+      runtime.diffTracker?.close();
+      runtime.diffTracker = undefined;
+    }
+    await Promise.all([runtime?.rpc.stop(), this.chatAgents.stopChat(conversationId, true)]);
   }
 
   private invalidateStartup(conversationId: string): void {

@@ -56,7 +56,7 @@ test("embedded build installs request, summary and media bridges idempotently", 
   assert.match(before[1], /serializeDesktopSummary/);
   assert.match(before[3], /toolResultMsg\.content = \[/);
   assert.match(before[4], /text\(await searchTools/);
-  assert.match(before[5], /messages = contextOnly \? \[\] : await this\._prepareRun\(trigger\)/);
+  assert.match(before[5], /messages = await this\._prepareRun\(trigger, contextOnly\)/);
   assert.match(before[5], /messageType: "custom", message: appMessage/);
   assert.match(before[6], /timeout = defaultShellTimeout\(command\)/);
   assert.match(before[6], /Execution may be partial/);

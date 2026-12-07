@@ -62,6 +62,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -77,6 +78,9 @@ import type { WorkspaceFile } from "../shared/workspace-tools";
 import type { Plugin } from "unified";
 import { applyAssistantMessageDelta } from "../shared/live-message";
 import { GoalPanel } from "./GoalPanel";
+import { ChatAgentsMenu, useChatAgentActivities } from "./ChatAgentsMenu";
+import { ChatAgentTab, TokenSpeedStatus, type AgentTranscriptRenderState } from "./ChatAgentTab";
+import { chatAgentRole, chatAgentRoles, sameAgentModel, type ChatAgentRole } from "../shared/chat-agents";
 import { PlanPanel } from "./PlanPanel";
 import { NotebookPanel } from "./NotebookPanel";
 import { PlanningPanel } from "./PlanningPanel";
@@ -612,6 +616,11 @@ function toolPresentation(
   if (normalized === "web_search") {
     return { icon: "search", label: args.url ? t("Чтение страницы") : t("Веб-поиск"), summary: compactLine(args.url ?? args.query ?? "") };
   }
+  if (normalized === "chat_history") {
+    return args.action === "read" ? { icon: "file", label: t("Чтение сообщения") }
+      : { icon: "search", label: t("Поиск по истории чата"), summary: compactLine(args.query ?? "") };
+  }
+  if (normalized === "context_status") return { icon: "tool", label: t("Статистика контекста") };
   if (normalized.startsWith("comfyui_") || normalized === "desktop_show_image" || normalized === "desktop_get_image_path") {
     const labels: Record<string, string> = {
       desktop_show_image: t("Показать изображение"),
@@ -3084,6 +3093,17 @@ export default function App() {
   const [lastDuration, setLastDuration] = useState<number>();
   const [runDiff, setRunDiff] = useState<RunDiff>();
   const [diffOpen, setDiffOpen] = useState(false);
+  const [agentChat, setAgentChat] = useState<{ conversationId: string; sessionId: string }>();
+  const [openedAgentTabs, setOpenedAgentTabs] = useState<ReadonlySet<string>>(() => new Set());
+  const activeConversation = conversations.find((item) => item.id === activeConversationId) ?? snapshot?.conversation;
+  const agentActivities = useChatAgentActivities(activeConversation?.id);
+  const connectedAgents = activeConversation ? (activeConversation.agents ?? []).flatMap(agent =>
+    agent.sessionId && !sameAgentModel(agent, activeConversation)
+      ? [{ ...agent, sessionId: agent.sessionId, role: chatAgentRole(activeConversation, agent)?.role ?? "general" }]
+      : []) : [];
+  const selectedAgent = agentChat?.conversationId === activeConversation?.id
+    ? connectedAgents.find(agent => agent.sessionId === agentChat?.sessionId) : undefined;
+  const agentTabActive = Boolean(selectedAgent);
   const [reviewDrafts, setReviewDrafts] = useState<Record<string, ReviewNote[]>>({});
   const reviewNotes = activeConversationId ? reviewDrafts[activeConversationId] ?? [] : [];
   const [worktreeProject, setWorktreeProject] = useState<ProjectRecord>();
@@ -3482,14 +3502,15 @@ export default function App() {
     );
   }, []);
 
+  const followsConversationEnd = useCallback(
+    () => autoScrollRef.current && !readingHistory && !glideFrameRef.current,
+    [readingHistory],
+  );
   const scrollConversationToBottom = useCallback(() => {
-    // Пока идёт glide, позиция принадлежит анимации: мгновенный скачок из
-    // автопрокрутки или от ResizeObserver сбивал бы её на середине.
-    if (glideFrameRef.current) return;
+    if (!followsConversationEnd()) return;
     const element = conversationScrollRef.current;
-    if (!element) return;
-    element.scrollTop = element.scrollHeight;
-  }, []);
+    if (element) element.scrollTop = element.scrollHeight;
+  }, [followsConversationEnd]);
 
   // Плавный спуск в конец. Цель пересчитывается каждый кадр: виртуальный
   // список оценивает невидимые строки в 120 px, поэтому за время анимации
@@ -3580,13 +3601,8 @@ export default function App() {
 
   useEffect(() => () => stopConversationGlide(), [stopConversationGlide]);
 
-  useEffect(() => {
-    if (!autoScrollRef.current || readingHistory) return;
-    const frame = requestAnimationFrame(() => {
-      scrollConversationToBottom();
-      syncScrollToBottomHint();
-    });
-    return () => cancelAnimationFrame(frame);
+  useLayoutEffect(() => {
+    scrollConversationToBottom();
   }, [
     messages,
     streamingMessage,
@@ -3595,9 +3611,7 @@ export default function App() {
     requestPending,
     workingMessage,
     historyPage,
-    readingHistory,
     scrollConversationToBottom,
-    syncScrollToBottomHint,
   ]);
 
   useEffect(() => {
@@ -3605,7 +3619,7 @@ export default function App() {
     const scroll = conversationScrollRef.current;
     if (!thread || !scroll) return;
     const observer = new ResizeObserver(() => {
-      if (autoScrollRef.current && !readingHistory) scrollConversationToBottom();
+      scrollConversationToBottom();
       syncScrollToBottomHint();
     });
     observer.observe(thread);
@@ -3614,26 +3628,18 @@ export default function App() {
   }, [
     activeConversationId,
     loading,
-    readingHistory,
     scrollConversationToBottom,
     syncScrollToBottomHint,
   ]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     stopConversationGlide();
+    userScrollInteractionRef.current = false;
     autoScrollRef.current = true;
     setShowScrollToBottom(false);
-    const frame = requestAnimationFrame(() => {
-      scrollConversationToBottom();
-      syncScrollToBottomHint();
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [
-    activeConversationId,
-    scrollConversationToBottom,
-    stopConversationGlide,
-    syncScrollToBottomHint,
-  ]);
+    const element = conversationScrollRef.current;
+    if (element) element.scrollTop = element.scrollHeight;
+  }, [activeConversationId, stopConversationGlide]);
 
   const handleConversationScroll = () => {
     const element = conversationScrollRef.current;
@@ -3680,6 +3686,17 @@ export default function App() {
   const handleConversationPointerEnd = useCallback(() => {
     userScrollInteractionRef.current = false;
   }, []);
+
+  useEffect(() => {
+    window.addEventListener("pointerup", handleConversationPointerEnd, true);
+    window.addEventListener("pointercancel", handleConversationPointerEnd, true);
+    window.addEventListener("blur", handleConversationPointerEnd);
+    return () => {
+      window.removeEventListener("pointerup", handleConversationPointerEnd, true);
+      window.removeEventListener("pointercancel", handleConversationPointerEnd, true);
+      window.removeEventListener("blur", handleConversationPointerEnd);
+    };
+  }, [handleConversationPointerEnd]);
 
   const handlePiEvent = (event: JsonObject) => {
     if (event.type === "entry_appended" && event.entry?.type === "context_edit" && typeof event.entry.targetId === "string") {
@@ -3751,6 +3768,7 @@ export default function App() {
       setWorking(false);
       setWorkingMessage("");
       setStreamingMessage(null);
+      if (event.run) setRunDiff(event.run.diff);
       const savedDuration =
         typeof event.run?.durationMs === "number"
           ? event.run.durationMs
@@ -4525,7 +4543,7 @@ export default function App() {
   };
 
   const submit = async (explainQuote?: string) => {
-    if (loading) return;
+    if (loading || selectedAgent) return;
     const guardedProjectId = snapshot?.conversation.worktree ? undefined : snapshot?.conversation.projectId;
     const blockedProject = guardedProjectId
       ? projectIssues.find((item) => item.projectId === guardedProjectId)
@@ -4688,6 +4706,7 @@ export default function App() {
       );
       if (activeIdRef.current === conversationId) {
         setQueuedPrompts(queued);
+        setAgentChat(undefined);
         changeInput((current) =>
           current ? `${prompt.message}\n\n${current}` : prompt.message,
         );
@@ -4742,10 +4761,12 @@ export default function App() {
     try {
       const queued = await window.piDesktop.clearQueue(activeConversationId);
       const restored = [...queued.steering, ...queued.followUp].join("\n\n");
-      if (restored)
+      if (restored) {
+        setAgentChat(undefined);
         changeInput((current) =>
           current ? `${restored}\n\n${current}` : restored,
         );
+      }
       setSteeringMessages([]);
       setFollowUpMessages([]);
     } catch (error) {
@@ -4757,6 +4778,7 @@ export default function App() {
   };
 
   const addAttachments = async () => {
+    if (selectedAgent) return;
     try {
       const selected = await window.piDesktop.chooseAttachments();
       if (selected.length) {
@@ -4771,6 +4793,7 @@ export default function App() {
   };
 
   const dropAttachments = async (files: File[]) => {
+    if (selectedAgent) return;
     const conversationId = activeConversationId;
     if (!conversationId) {
       addNotice(t("Сначала откройте или создайте чат."), "error");
@@ -4989,10 +5012,10 @@ export default function App() {
         void newChat();
       } else if (event.shiftKey && event.key.toLocaleLowerCase() === "p") {
         event.preventDefault();
-        if (activeConversationId) setCommandPaletteOpen(true);
+        if (activeConversationId && !selectedAgent) setCommandPaletteOpen(true);
       } else if (event.key.toLocaleLowerCase() === "p" && activeConversationId && !settingsOpen) {
         event.preventDefault();
-        setFilePicker({ chatId: activeConversationId });
+        if (!selectedAgent) setFilePicker({ chatId: activeConversationId });
       } else if (event.key === ",") {
         event.preventDefault();
         setSettingsOpen(true);
@@ -5003,12 +5026,40 @@ export default function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [diffOpen, extensionDialog, activeConversationId, settingsOpen, filePicker, worktreeProject]);
+  }, [diffOpen, extensionDialog, activeConversationId, settingsOpen, filePicker, worktreeProject, agentTabActive]);
 
   const activeProject = projects.find((item) => item.id === activeProjectId);
-  const activeConversation =
-    conversations.find((item) => item.id === activeConversationId) ??
-    snapshot?.conversation;
+  const agentName = (agent: { provider: string; model: string }) => snapshot?.models.find(model =>
+    model.provider === agent.provider && model.id === agent.model)?.name ?? agent.model;
+  const agentRoleCounts = new Map<ChatAgentRole, number>();
+  for (const { role } of connectedAgents) agentRoleCounts.set(role, (agentRoleCounts.get(role) ?? 0) + 1);
+  const agentRoleOrdinals = new Map<ChatAgentRole, number>();
+  const agentSpeedTiles = connectedAgents.map(agent => {
+    const { role, sessionId } = agent;
+    const ordinal = (agentRoleOrdinals.get(role) ?? 0) + 1;
+    agentRoleOrdinals.set(role, ordinal);
+    const roleLabel = t(chatAgentRoles[role].label);
+    const label = (agentRoleCounts.get(role) ?? 0) > 1 ? `${roleLabel} ${ordinal}` : roleLabel;
+    const activity = agentActivities[sessionId];
+    return <TokenSpeedStatus key={sessionId} text={activity?.tokenSpeed}
+      agent={{ label, model: agentName(agent), running: activity?.status === "running" }} />;
+  });
+  const chatTabs = [{ id: "main", name: t("Основной чат"), running: working },
+    ...connectedAgents.map(agent => ({ id: agent.sessionId, name: agentName(agent),
+      running: agentActivities[agent.sessionId]?.status === "running" }))];
+  const activeChatTab = selectedAgent?.sessionId ?? "main";
+  function openAgentChat(sessionId: string) {
+    if (!activeConversation) return;
+    setAddMenuOpen(false);
+    setFilePicker(undefined);
+    setHistoryMenu(undefined);
+    setHistoryAction(undefined);
+    setCommandPaletteOpen(false);
+    setDraggingFiles(false);
+    fileDragDepthRef.current = 0;
+    setOpenedAgentTabs(current => new Set(current).add(sessionId));
+    setAgentChat({ conversationId: activeConversation.id, sessionId });
+  }
   // The order of project sections is a user preference; chat order inside a
   // project and the standalone chat list stay by last activity.
   const sortedProjects = useMemo(
@@ -5106,9 +5157,10 @@ export default function App() {
           : t("Модель работает…");
   const browserCards = useMemo(() => new Map(browserPreviews.completed.filter(preview => preview.conversationId === activeConversationId)
     .map(preview => [preview.id, preview])), [browserPreviews.completed, activeConversationId]);
-  const renderTranscriptItem = (item: TranscriptTimelineItem, published?: ReadonlySet<string>, answerMedia?: Record<string, unknown>[], promoted?: ReadonlyMap<string, ToolActivity>): ReactNode => {
+  const renderTranscriptItem = (item: TranscriptTimelineItem, published?: ReadonlySet<string>, answerMedia?: Record<string, unknown>[], promoted?: ReadonlyMap<string, ToolActivity>, view?: AgentTranscriptRenderState): ReactNode => {
+    const itemTools = view?.tools ?? transcriptTools;
     if (item.kind === "browser") {
-      const activity = browserCards.get(item.id);
+      const activity = view ? undefined : browserCards.get(item.id);
       return activity && <BrowserPreview activity={activity} />;
     }
     if (item.kind === "live-tool") {
@@ -5148,24 +5200,24 @@ export default function App() {
     const { message, sourceIndex: index } = item;
     if (message.role === "custom" && message.display === false) return null;
     if (isToolResult(message)) {
-      const tool = transcriptTools.resultActivity(message, index);
-      if (transcriptTools.hasCall(tool.id) || promoted?.has(tool.id)) return null;
+      const tool = itemTools.resultActivity(message, index);
+      if (itemTools.hasCall(tool.id) || promoted?.has(tool.id)) return null;
       return <ToolCard tool={tool} hideMedia={published?.has(tool.id)} />;
     }
     const visibleMessage = messageWithoutToolCalls(message);
     const calls = transcriptToolCalls(item);
     const originalMessage = item.sourceMessage ?? message;
-    const isStreamingMessage = originalMessage === streamingMessage;
+    const isStreamingMessage = originalMessage === (view ? view.streaming : streamingMessage);
     const entryId = message.historyEntryId;
     const canSelectStored = (message.role === "user" || message.role === "assistant") && !toolCallParts(originalMessage).length;
-    const historyTarget = !loading && item.historyActions !== false && !isStreamingMessage && !message.optimistic
+    const historyTarget = !view && !loading && item.historyActions !== false && !isStreamingMessage && !message.optimistic
       ? entryId && canSelectStored ? { entryId, editable: Boolean(message.historyEditable) && !displayMessages.slice(index + 1).some(item => item.role === "user") }
         : snapshot?.historyTargets?.find(target => target.messageIndex === messages.indexOf(originalMessage) + messageOffsetRef.current)
       : undefined;
     const canRewind = Boolean(historyTarget) && (readingHistory || historyHasLaterMessages(displayMessages, index));
     const responseText = item.historyActions !== false && message.role === "assistant" && !isStreamingMessage && !toolCallParts(originalMessage).length
       ? messageText(originalMessage) : "";
-    const responseKey = historyTarget?.entryId ?? messageKey(originalMessage, index);
+    const responseKey = view ? `${view.id}:${messageKey(originalMessage, index)}` : historyTarget?.entryId ?? messageKey(originalMessage, index);
     return (
       <>
         {visibleMessage && (
@@ -5201,8 +5253,8 @@ export default function App() {
         )}
         {calls.map(({ call, id }) => {
           return <Fragment key={id}>
-            {!promoted?.has(id) && <ToolCard hideMedia={published?.has(id)} hideViewedImages={inspectionResults.has(id)} tool={transcriptTools.callActivity(call, id)} />}
-            {transcriptTools.nested(id).filter(child => !promoted?.has(child.id)).map(child => <ToolCard key={child.id} tool={child} />)}
+            {!promoted?.has(id) && <ToolCard hideMedia={published?.has(id)} hideViewedImages={(view?.inspections ?? inspectionResults).has(id)} tool={itemTools.callActivity(call, id)} />}
+            {itemTools.nested(id).filter(child => !promoted?.has(child.id)).map(child => <ToolCard key={child.id} tool={child} />)}
           </Fragment>;
         })}
       </>
@@ -5463,13 +5515,14 @@ export default function App() {
               onDragEnter={(event) => {
                 if (!Array.from(event.dataTransfer.types).includes("Files")) return;
                 event.preventDefault();
+                if (selectedAgent) return;
                 fileDragDepthRef.current += 1;
                 if (activeConversationId) setDraggingFiles(true);
               }}
               onDragOver={(event) => {
                 if (!Array.from(event.dataTransfer.types).includes("Files")) return;
                 event.preventDefault();
-                event.dataTransfer.dropEffect = activeConversationId ? "copy" : "none";
+                event.dataTransfer.dropEffect = activeConversationId && !selectedAgent ? "copy" : "none";
               }}
               onDragLeave={() => {
                 fileDragDepthRef.current = Math.max(0, fileDragDepthRef.current - 1);
@@ -5498,6 +5551,8 @@ export default function App() {
                     "Pi Desktop"}
                 </strong>
                 <div className="header-spacer" />
+                {activeConversation && !loading && <ChatAgentsMenu key={activeConversation.id} conversation={activeConversation}
+                  models={snapshot?.models ?? []} />}
                 {activeConversationId && <button className={`notebook-toggle${skillsOpen ? " is-active" : ""}`} title={t("Навыки — переиспользуемые инструкции")}
                   aria-label={t("Навыки")} aria-expanded={skillsOpen} onClick={() => { setSkillsOpen(value => !value); setPlanningOpen(false); setNotebookOpen(false); }}><Wrench size={17} /><span>{t("Навыки")}</span></button>}
                 {activeConversationId && planning && <button className={`notebook-toggle${planningOpen ? " is-active" : ""}`} title={planning.phase === "completed" ? t("План реализации выполнен") : t("Документ плана реализации")}
@@ -5518,7 +5573,30 @@ export default function App() {
                 )}
               </header>
 
-              <div className={`conversation-body${showTimeline && !loading ? " has-timeline" : ""}`}>
+              {connectedAgents.length > 0 && !loading && <div className="chat-tabs" role="tablist" aria-label={t("Переписки чата")}
+                onKeyDown={event => {
+                  if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+                  const buttons = Array.from(event.currentTarget.querySelectorAll("button"));
+                  const index = buttons.indexOf(event.target as HTMLButtonElement);
+                  if (index < 0) return;
+                  event.preventDefault();
+                  const next = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1
+                    : (index + (event.key === "ArrowRight" ? 1 : -1) + buttons.length) % buttons.length;
+                  buttons[next].click();
+                  buttons[next].focus();
+                }}>
+                {chatTabs.map(tab => <button key={tab.id} type="button" className="chat-tab" role="tab"
+                  id={`chat-tab-${tab.id}`} aria-controls={`chat-panel-${tab.id}`}
+                  aria-selected={activeChatTab === tab.id} tabIndex={activeChatTab === tab.id ? 0 : -1}
+                  title={tab.name} onClick={() => tab.id === "main" ? setAgentChat(undefined) : openAgentChat(tab.id)}>
+                  <span>{tab.name}</span>{tab.running && <i className="chat-tab-activity" aria-label={t("Выполняется")} />}
+                </button>)}
+              </div>}
+              <div className="conversation-view">
+              <div className="conversation-view-stack">
+              <section className={`conversation-body${showTimeline && !loading ? " has-timeline" : ""}`} id="chat-panel-main"
+                role={connectedAgents.length ? "tabpanel" : undefined} aria-labelledby={connectedAgents.length ? "chat-tab-main" : undefined}
+                inert={agentTabActive && !loading}>
               {showTimeline && !loading && <ChatTimeline marks={markList} position={historyPosition}
                 atEnd={!readingHistory && !showScrollToBottom} onSelect={selectHistoryMark} onEnd={jumpToChatEnd} />}
               <div
@@ -5538,8 +5616,13 @@ export default function App() {
                 onScroll={handleConversationScroll}
                 onWheel={handleConversationWheel}
                 onPointerDown={handleConversationPointerDown}
-                onPointerUp={handleConversationPointerEnd}
-                onPointerCancel={handleConversationPointerEnd}
+                onKeyDown={event => {
+                  if (event.target !== event.currentTarget) return;
+                  if (["ArrowUp", "PageUp", "Home"].includes(event.key) || event.key === " " && event.shiftKey) {
+                    stopConversationGlide();
+                    autoScrollRef.current = false;
+                  }
+                }}
               >
                 {loading && !historyPage?.rows.length ? (
                   <div className="chat-loading" role="status" aria-live="polite">
@@ -5590,6 +5673,7 @@ export default function App() {
                         scrollRef={conversationScrollRef}
                         jump={historyJump}
                         startAtBottom={!readingHistory}
+                        followEnd={followsConversationEnd}
                         onViewportItem={reportTranscriptPosition}
                       />
                     </WebCitations.Provider>
@@ -5705,6 +5789,17 @@ export default function App() {
                 )}
               </div>
 
+              {activeConversationId && !loading && (showScrollToBottom || readingHistory) && (
+                <button className="scroll-to-bottom" type="button" title={t("К концу чата")}
+                  aria-label={t("Прокрутить чат до конца")} onClick={jumpToChatEnd}><ArrowDown size={17} /></button>
+              )}
+              </section>
+              {activeConversation && !loading && connectedAgents.filter(agent => openedAgentTabs.has(agent.sessionId)).map(agent =>
+                <ChatAgentTab key={agent.sessionId} conversationId={activeConversation.id} sessionId={agent.sessionId}
+                  active={selectedAgent?.sessionId === agent.sessionId} activity={agentActivities[agent.sessionId]}
+                  indicator={<WorkingIndicator />} responseText={messageText}
+                  toolLabel={tool => t("Выполняется: {0}", toolPresentation(tool.name, parsedToolArguments(tool.args)).label)}
+                  renderItem={(view, item, published, answerMedia, promoted) => renderTranscriptItem(item, published, answerMedia, promoted, view)} />)}
               </div>
               {activeConversationId && (displayedPlanning || displayedNotebook || checklistChat || liveBrowser) && (
                 <div className={`conversation-side${liveBrowser ? " has-browser-preview" : ""}`}>
@@ -5727,17 +5822,6 @@ export default function App() {
                 <div
                   className={`composer-wrap${modelMenuOpen || thinkingMenuOpen || addMenuOpen || slashCommands.length > 0 ? " dropdown-open" : ""}`}
                 >
-                  {(showScrollToBottom || readingHistory) && (
-                    <button
-                      className="scroll-to-bottom"
-                      type="button"
-                      title={t("К концу чата")}
-                      aria-label={t("Прокрутить чат до конца")}
-                      onClick={jumpToChatEnd}
-                    >
-                      <ArrowDown size={17} />
-                    </button>
-                  )}
                   {!planMode && <AccessApprovalCard key={`approval-${activeConversationId}`} access={snapshot?.conversation.access} disabled={working || requestPending} onAction={changeAccess} />}
                   {snapshot && !planMode && (
                     <GoalPanel
@@ -5764,7 +5848,7 @@ export default function App() {
                         </button>
                       </div>
                     )}
-                  {slashCommands.length > 0 && (
+                  {!agentTabActive && slashCommands.length > 0 && (
                     <div className="slash-menu">
                       {slashCommands.map((command) => (
                         <button
@@ -5860,7 +5944,7 @@ export default function App() {
                         ))}
                       </div>
                     ))}
-                  <div className="composer">
+                  <div className={`composer${agentTabActive ? " is-agent-tab" : ""}`}>
                     {snapshot?.conversation.projectId && !snapshot.conversation.worktree &&
                       projectIssues.find(
                         (item) => item.projectId === snapshot.conversation.projectId,
@@ -5883,6 +5967,7 @@ export default function App() {
                           </button>
                         </div>
                       )}
+                    <div className="composer-draft" inert={agentTabActive}>
                     {historyQuotes.length > 0 && (
                       <div className="history-quote-list" aria-label={t("Цитаты из переписки")}>
                         {historyQuotes.map((quote, index) => (
@@ -5957,6 +6042,7 @@ export default function App() {
                       </div>
                     )}
                     <textarea
+                      rows={2}
                       ref={composerInputRef}
                       value={input}
                       onChange={(event) => {
@@ -6001,13 +6087,14 @@ export default function App() {
                             ? t("Опишите цель")
                             : t("Спросите что-нибудь или опишите задачу")
                       }
-                      rows={2}
                     />
+                    </div>
                     <div className="composer-toolbar">
                       <div className="composer-add-wrap">
                         <button
                           className="icon-button"
                           title={t("Добавить")}
+                          disabled={agentTabActive}
                           onClick={() => {
                             setModelMenuOpen(false);
                             setThinkingMenuOpen(false);
@@ -6162,7 +6249,7 @@ export default function App() {
                           <button
                             className="send-button"
                             title={snapshot?.run?.pause ? t("Отправить сейчас") : t("Поставить в очередь")}
-                            disabled={!hasPrompt}
+                            disabled={agentTabActive || !hasPrompt}
                             onClick={() => void submit()}
                           >
                             <Send size={17} />
@@ -6183,7 +6270,7 @@ export default function App() {
                           title={primaryAction === "resume" ? t("Продолжить прерванную работу") : t("Отправить")}
                           aria-label={primaryAction === "resume" ? t("Продолжить") : t("Отправить")}
                           aria-busy={requestPending}
-                          disabled={requestPending || (primaryAction !== "resume" && !hasPrompt)}
+                          disabled={agentTabActive || requestPending || (primaryAction !== "resume" && !hasPrompt)}
                           onClick={() => void submit()}
                         >
                           {primaryAction === "resume" ? <><Play size={17} /><span>{t("Продолжить")}</span></> : <Send size={17} />}
@@ -6218,15 +6305,8 @@ export default function App() {
                           : ` (${Math.round(snapshot.state.contextUsage.percent)}%)`}
                       </span>
                     )}
-                    {statuses.tokenSpeed && (
-                      <span
-                        className="status-item"
-                        key="tokenSpeed"
-                        title={statuses.tokenSpeed}
-                      >
-                        {statuses.tokenSpeed}
-                      </span>
-                    )}
+                    {statuses.tokenSpeed && <TokenSpeedStatus text={statuses.tokenSpeed} />}
+                    {agentSpeedTiles}
                     {Object.entries(statuses)
                       .filter(([key]) => key !== "tokenSpeed")
                       .map(([key, status]) => (
@@ -6241,6 +6321,7 @@ export default function App() {
                   </div>
                 </div>
               )}
+              </div>
             </main>
             {diffOpen && runDiff && activeConversationId && (
               <DiffReview key={activeConversationId} diff={runDiff} notes={reviewNotes}

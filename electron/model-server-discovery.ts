@@ -84,6 +84,8 @@ async function fetchJson(url: string, apiKey?: string, required = false): Promis
 }
 
 function serverModels(response: JsonObject): JsonObject[] {
+  if (!Array.isArray(response.data) && !Array.isArray(response.models))
+    throw new Error("Сервер не вернул список моделей через /v1/models");
   const data = Array.isArray(response.data) ? response.data.map(objectValue).filter(Boolean) as JsonObject[] : [];
   const legacy = Array.isArray(response.models) ? response.models.map(objectValue).filter(Boolean) as JsonObject[] : [];
   const merged = new Map<string, JsonObject>();
@@ -92,7 +94,15 @@ function serverModels(response: JsonObject): JsonObject[] {
     if (!id) continue;
     merged.set(id, { ...(merged.get(id) ?? {}), ...item, id });
   }
+  if (!merged.size && ((Array.isArray(response.data) && response.data.length) || (Array.isArray(response.models) && response.models.length)))
+    throw new Error("Сервер вернул некорректные идентификаторы моделей через /v1/models");
   return [...merged.values()];
+}
+
+export async function discoverServerModelIds(input: ModelServerDiscoveryInput): Promise<Set<string>> {
+  const { baseUrl } = normalizeServer(input);
+  const response = await fetchJson(`${baseUrl}/models`, input.apiKey, true);
+  return new Set(serverModels(response!).map(model => String(model.id)));
 }
 
 function detectedThinkingLevels(template: string, reasoning: boolean): ThinkingLevel[] {
@@ -136,11 +146,6 @@ export async function discoverProvider(input: ModelServerDiscoveryInput): Promis
     fetchJson(`${rootUrl}/health`, apiKey),
   ]);
   const discoveredModels = serverModels(modelsResponse!);
-  if (!Array.isArray(modelsResponse?.data) && !Array.isArray(modelsResponse?.models))
-    throw new Error("Сервер не вернул список моделей через /v1/models");
-  if (!discoveredModels.length && [...(Array.isArray(modelsResponse.data) ? modelsResponse.data : []),
-    ...(Array.isArray(modelsResponse.models) ? modelsResponse.models : [])].length)
-    throw new Error("Сервер вернул некорректные идентификаторы моделей через /v1/models");
 
   const template = typeof props?.chat_template === "string" ? props.chat_template : "";
   const templateCaps = objectValue(props?.chat_template_caps);

@@ -188,6 +188,34 @@ test("handoff shows the existing live tab without an exclusive control mode", as
   assert.ok((await f.manager.request("chat", { action: "state", tabId: tab.id, vision: true })).image);
 });
 
+test("model tab selection keeps the browser in the background until it is explicitly shown", async () => {
+  const f = fixture();
+  await f.manager.ui({ action: "select-chat", conversationId: "chat" });
+  await f.manager.ui({ action: "bounds", bounds: { x: 20, y: 80, width: 600, height: 500 } });
+  const a = (await f.manager.request("chat", { action: "open", url: "https://example.com/a" })).tab;
+  const b = (await f.manager.request("chat", { action: "open", url: "https://example.com/b" })).tab;
+  const selected = await f.manager.request("chat", { action: "select", tabId: a.id, previewToolCallId: "select-a" });
+  assert.equal(selected.visible, false);
+  assert.equal(f.manager.state().activeTabId, a.id);
+  assert.equal(f.manager.state().previews.find(preview => preview.active)?.tabId, a.id);
+  assert.ok(f.views[0].bounds.x < 0);
+  await f.manager.ui({ action: "show", conversationId: "chat", tabId: a.id });
+  assert.deepEqual(f.views[0].bounds, { x: 20, y: 80, width: 600, height: 500 });
+  assert.equal((await f.manager.request("chat", { action: "select", tabId: b.id })).visible, true);
+  await f.manager.ui({ action: "hide" });
+  assert.equal((await f.manager.request("chat", { action: "show", tabId: a.id })).visible, true);
+});
+
+test("an approved form tool prepares manual review without opening the browser panel", async () => {
+  const f = fixture(); await f.manager.ui({ action: "select-chat", conversationId: "chat" });
+  const { tab } = await f.manager.request("chat", { action: "open", url: "https://example.com" });
+  const result = { status: "awaiting-user", callId: "review", requiresUserSubmit: true };
+  f.manager.tabs.get(tab.id).siteTools = { describe: () => ({ kind: "form" }), async call() { return result; } };
+  const response = await f.manager.request("chat", { action: "webmcp-call", tabId: tab.id, toolId: "form", approved: true });
+  assert.deepEqual(response.result, result);
+  assert.equal(f.manager.state().visible, false);
+});
+
 test("handoff preserves manual form review while Stop cancels it", async () => {
   const f = fixture(), tab = (await f.manager.request("chat", { action: "open", url: "https://example.com" })).tab;
   const calls = []; let disconnected = 0;

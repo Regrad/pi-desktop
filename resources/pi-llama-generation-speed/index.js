@@ -664,7 +664,7 @@ export default function piLlamaGenerationSpeed(pi) {
   };
   pi.on("before_agent_start", beginRun);
   pi.on("agent_start", (event, ctx) => {
-    // Context-only resume bypasses before_agent_start to preserve the saved prompt.
+    // The low-level agent can also start without a session preparation event.
     if (!agentRunning) beginRun(event, ctx);
   });
 

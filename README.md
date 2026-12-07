@@ -19,7 +19,7 @@ The interface starts in English. Switch to Russian in **Settings → General →
 ## What you can do
 
 - Group chats into projects with one or more working folders, or start a standalone chat.
-- Search past conversations, rename chats, and archive them for later.
+- Search past conversations, rename chats, and archive them for later. The model can also look up earlier messages in the current chat.
 - Read tool output and review file changes as the model works. Commands show their remaining time and default to a five-minute timeout.
 - Keep a working checklist in any chat, or use **Plan** mode to review an implementation plan before work begins.
 - Set a goal that the model can continue across turns. Pause it when needed or stop the current response.
@@ -29,6 +29,8 @@ The interface starts in English. Switch to Russian in **Settings → General →
 - Attach images, paste them from the clipboard, open a larger preview, or copy them with a right click.
 
 Chats can keep running in the background while you switch between them. Messages sent during a response go into a queue; use **Steer** to send a correction into the current run.
+
+To delegate work, enable another available model in the chat's **Agents** menu and ask the main model to connect it. The main model assigns the role and tasks. You can follow each agent in its own tab.
 
 The diff panel shows text changes made through the model's `write` and `edit` tools. Changes made by shell commands are not tracked. Large files, binary files, and build or dependency folders may be excluded.
 

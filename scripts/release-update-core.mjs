@@ -24,6 +24,7 @@ const BRIDGE_SCRIPTS = new Set([
   "scripts/verify-packaged-engine.mjs",
   "scripts/pi-core-upgrade.test.mjs",
   "scripts/chat-title.test.mjs",
+  "scripts/chat-agents.test.mjs",
   "scripts/fixtures/no-pi-cli.mjs",
   "scripts/apply-rpc-bridge.mjs",
   "scripts/build-pi-engine.mjs",

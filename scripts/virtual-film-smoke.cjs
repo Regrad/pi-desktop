@@ -6,7 +6,7 @@ const path = require("node:path");
 // Exercise the actual component in Chromium, without starting Pi or a model.
 const root = path.resolve(__dirname, "..");
 app.whenReady().then(async () => {
-  const window = new BrowserWindow({ show: false, width: 900, height: 700, webPreferences: { nodeIntegration: true, contextIsolation: false, backgroundThrottling: false } });
+  const window = new BrowserWindow({ show: false, width: 900, height: 700, webPreferences: { offscreen: true, nodeIntegration: true, contextIsolation: false, backgroundThrottling: false } });
   try {
     const errors = [];
     window.webContents.on("console-message", event => {
@@ -31,12 +31,13 @@ app.whenReady().then(async () => {
       style.textContent = ${JSON.stringify(fs.readFileSync(path.join(root, "src/styles.css"), "utf8"))};
       document.head.append(style);
       var setRows;
+      var followEnd = false;
       function Fixture() {
         const [rows, update] = useState([{id:'a',lines:1},{id:'b',lines:2},{id:'c',lines:1}]);
         setRows = update;
         const ref = useRef(null);
         return React.createElement('div', {ref, className:'conversation-scroll', style:{height:450,width:600,position:'relative'}},
-          React.createElement(VirtualFilm,{items:rows,itemKey:r=>r.id,resetKey:'test',scrollRef:ref,
+          React.createElement(VirtualFilm,{items:rows,itemKey:r=>r.id,resetKey:'test',scrollRef:ref,followEnd:()=>followEnd,
             renderItem:r=>r.lines===0?null:React.createElement('article',{className:'message', 'data-id':r.id, style:r.height===undefined?undefined:{height:r.height}}, ('word '.repeat(30)+'\\n').repeat(r.lines))}));
       }
       createRoot(document.getElementById('root')).render(React.createElement(Fixture));
@@ -79,6 +80,26 @@ app.whenReady().then(async () => {
     assert.equal(await window.webContents.executeJavaScript("document.querySelector('.virtual-film').getBoundingClientRect().height"), 0);
     assert.deepEqual(errors, []);
     console.log('PASS empty history releases all height');
+    const scrollPosition = () => window.webContents.executeJavaScript(`(() => {
+      const scroller = document.querySelector('.conversation-scroll');
+      return { top: scroller.scrollTop, gap: scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight };
+    })()`);
+    await window.webContents.executeJavaScript("followEnd=true;setRows([{id:'first',lines:1,height:650},{id:'stream',lines:1,height:500}])");
+    await settle();
+    let position = await scrollPosition();
+    assert.ok(position.gap <= 1, 'follow the end after new rows arrive: ' + JSON.stringify(position));
+    await window.webContents.executeJavaScript("document.querySelector('[data-id=stream]').style.height='950px'");
+    await settle();
+    position = await scrollPosition();
+    assert.ok(position.gap <= 1, 'follow asynchronous growth of a visible row: ' + JSON.stringify(position));
+    await window.webContents.executeJavaScript("followEnd=false;document.querySelector('.conversation-scroll').scrollTop=320");
+    await settle();
+    const reading = await scrollPosition();
+    await window.webContents.executeJavaScript("setRows([{id:'first',lines:1,height:650},{id:'stream',lines:1,height:1250}])");
+    await settle();
+    assert.equal((await scrollPosition()).top, reading.top, 'preserve reading position while the last row grows');
+    assert.deepEqual(errors, []);
+    console.log('PASS follow tail growth and preserve manual position');
     app.exit(0);
   } catch (error) { console.error(error); app.exit(1); }
 });

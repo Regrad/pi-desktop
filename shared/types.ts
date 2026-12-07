@@ -26,6 +26,8 @@ export interface ProjectInstructions {
 }
 
 export interface ConversationRecord {
+  agents?: import("./chat-agents.js").ChatAgentPreference[];
+  agentRoles?: import("./chat-agents.js").ChatAgentRoleSetting[];
   access?: ConversationAccess;
   planning?: ConversationPlanning;
   notebook?: ConversationNotebook;
@@ -494,6 +496,10 @@ export interface PiDesktopApi {
   setGoal(conversationId: string, objective: string, attachments: Attachment[], requestPlan?: boolean): Promise<void>;
   controlGoal(conversationId: string, action: "pause" | "resume" | "remove"): Promise<void>;
   editGoal(conversationId: string, objective: string): Promise<void>;
+  controlChatAgent(conversationId: string, command: import("./chat-agents.js").ChatAgentControl): Promise<void>;
+  getChatAgentActivities(conversationId: string): Promise<import("./chat-agents.js").ChatAgentView[]>;
+  getAvailableChatAgentModels(conversationId: string): Promise<import("./chat-agents.js").AgentModelRef[]>;
+  getChatAgentHistory(conversationId: string, sessionId: string, request?: import("./chat-history.js").ChatHistoryRequest): Promise<import("./chat-history.js").ChatHistoryPage>;
   removePlan(conversationId: string): Promise<void>;
   controlPlan(conversationId: string, action: "pause" | "resume"): Promise<void>;
   controlAccess(conversationId: string, action: "full" | "confirm" | "approve" | "cancel", expectedRevision: number): Promise<void>;
@@ -534,7 +540,7 @@ export interface PiDesktopApi {
   removeUserExtension(name: string): Promise<ModuleSettings | null>;
   showItemInFolder(path: string): Promise<void>;
   showGeneratedFile(kind: "image" | "music" | "model3d" | "video" | "artifact", filename: string): Promise<void>;
-  openGeneratedLink(url: string): Promise<void>;
+  openFileLink(url: string): Promise<void>;
   onPiEvent(listener: (payload: { conversationId: string; event: Record<string, unknown> }) => void): () => void;
   onExtensionUi(listener: (payload: { conversationId: string; request: ExtensionUiRequest }) => void): () => void;
   onConversationChanged(listener: (conversation: ConversationRecord) => void): () => void;

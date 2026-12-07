@@ -106,12 +106,16 @@ async function fixture(t, mode) {
   const extension = path.join(folder, "tool.mjs");
   await writeFile(extension, `import { appendFile, access } from 'node:fs/promises';
     export default function(pi) {
+      ${mode === "thinking-cold-resume" ? `pi.on("before_agent_start", event => ({
+        systemPrompt: event.systemPrompt + "\\n\\nFIXTURE_STABLE_SYSTEM_PROMPT",
+      }));` : ""}
       ${mode === "thinking-with-state" ? `pi.on("turn_end", () => {
         pi.sendMessage({ customType: "fixture_state", content: "STATE_AFTER_ABORT", display: false }, { triggerTurn: false });
       });` : ""}
       pi.registerTool({ name: 'pause_fixture', label: 'Pause fixture', description: 'Controlled test operation',
-        parameters: { type: 'object', properties: {} },
+        parameters: { type: 'object', properties: { fail: { type: 'boolean' } } },
         async execute(id, args, signal) {
+          if (args.fail) throw new Error("Fixture browser action failed");
           await appendFile(${JSON.stringify(log)}, 'started\\n');
           while (true) {
             signal?.throwIfAborted();
@@ -142,7 +146,12 @@ async function fixture(t, mode) {
     const startStream = () => res.writeHead(200, { "Content-Type": "text/event-stream" });
     const finish = () => res.end(chunk({ role: "assistant", content: "Completed after resume" }, "stop") + "data: [DONE]\n\n");
     if (mode === "thinking-cold-resume" && captured.length === 2) {
-      finishColdResume = () => { startStream(); finish(); };
+      finishColdResume = () => {
+        startStream();
+        const tool_calls = [{ index: 0, id: "fixture-failed-call", type: "function",
+          function: { name: "pause_fixture", arguments: '{"fail":true}' } }];
+        res.end(chunk({ role: "assistant", tool_calls }) + chunk({}, "tool_calls") + "data: [DONE]\n\n");
+      };
       return;
     }
     startStream();
@@ -222,7 +231,7 @@ test("pause cancels thinking immediately and resumes the existing task without a
   assert.equal(f.events.filter(event => event.type === "agent_settled").length, 2);
 });
 
-test("restarting a paused worker still reports context processing before the first token", { timeout: 20000 }, async t => {
+test("restarting a paused worker reports prefill and keeps the initial prompt across a tool error", { timeout: 20000 }, async t => {
   const f = await fixture(t, "thinking-cold-resume");
   await f.wait(() => f.events.some(event => event.assistantMessageEvent?.type === "thinking_delta"));
   await f.rpc.request("desktop_pause");
@@ -238,7 +247,20 @@ test("restarting a paused worker still reports context processing before the fir
   f.finishColdResume();
   await resumed;
   await f.wait(() => f.working.at(-1) === undefined);
-  assert.equal(f.captured.length, 2);
+  assert.equal(f.captured.length, 3);
+  const system = request => request.messages.filter(message => message.role === "system" || message.role === "developer");
+  assert.match(JSON.stringify(system(f.captured[0])), /FIXTURE_STABLE_SYSTEM_PROMPT/);
+  assert.deepEqual(system(f.captured[1]), system(f.captured[0]), "Resume must send the prepared system prompt in its first request");
+  assert.deepEqual(system(f.captured[2]), system(f.captured[1]), "A tool failure must not change the prepared system prompt");
+  assert.deepEqual(f.captured[2].tools, f.captured[1].tools);
+  assert.match(JSON.stringify(f.captured[2].messages), /Fixture browser action failed/);
+  assert.equal(f.captured[2].messages.filter(message => message.role === "user").length, 1);
+  await rpc.request("desktop_plan_continue", { message: "Proceed with the next checklist step." });
+  assert.equal(f.captured.length, 4);
+  assert.deepEqual(system(f.captured[3]), system(f.captured[2]), "Checklist continuation keeps the resumed system prompt");
+  assert.deepEqual(f.captured[3].tools, f.captured[2].tools);
+  const history = await rpc.request("get_messages");
+  assert.ok(history.messages.every(message => message.customType !== "desktop_resume_context"));
 });
 
 test("pause lets a running tool finish and preserves its result without replay", { timeout: 20000 }, async t => {

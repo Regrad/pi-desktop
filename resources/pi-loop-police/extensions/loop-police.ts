@@ -220,6 +220,7 @@ export default function (pi: ExtensionAPI) {
   let outputSem = newSemanticState();
   let toolHistory: string[] = [];
   let bannedCalls = new Set<string>();
+  const pendingAgentWaits = new Set<string>();
   let thinkingHistory: string[] = [];
   let taintedThinking = new Set<string>();
   let fileReadTotals = new Map<string, number>(); // path → reads that actually ran, all ranges
@@ -258,6 +259,7 @@ export default function (pi: ExtensionAPI) {
     loopContentIndex = null;
     toolHistory = [];
     bannedCalls = new Set();
+    pendingAgentWaits.clear();
     thinkingHistory = [];
     taintedThinking = new Set();
     fileReadTotals = new Map();
@@ -587,6 +589,14 @@ export default function (pi: ExtensionAPI) {
     messages: event.messages.map((message: any) => sanitizeTaintedThinking(message, taintedThinking)),
   }));
 
+  pi.on("tool_result", event => {
+    if (event.toolName !== "chat_agents" || event.input.action !== "wait") return;
+    const hash = hashToolCall(event.toolName, event.input);
+    const details = event.details as { agentWaitPending?: boolean } | undefined;
+    if (!event.isError && details?.agentWaitPending === true) pendingAgentWaits.add(hash);
+    else pendingAgentWaits.delete(hash);
+  });
+
   pi.on("tool_call", (event, ctx) => {
     // Tool call sequence loop — checked before the read/search counters below,
     // so a call it blocks never counts as a read or a search: a blocked call
@@ -597,7 +607,8 @@ export default function (pi: ExtensionAPI) {
     // Exempt tools (TOOL_LOOP_EXEMPT) are never checked or blocked, but their
     // calls still enter the history (at the bottom of this handler) so they
     // break adjacency for other tools exactly as any different call does.
-    if (cfg.TOOL_LOOP_BAN > 0 && !isExemptTool(event.toolName, cfg.TOOL_LOOP_EXEMPT)) {
+    // A wait that timed out while its job is running can return a new result on the next call.
+    if (cfg.TOOL_LOOP_BAN > 0 && !pendingAgentWaits.has(hash) && !isExemptTool(event.toolName, cfg.TOOL_LOOP_EXEMPT)) {
       // Permanent-ban mode (TOOL_LOOP_BAN=2): once a call has looped, that
       // exact call stays blocked for the rest of the session, no matter what.
       if (cfg.TOOL_LOOP_BAN >= 2 && bannedCalls.has(hash)) {

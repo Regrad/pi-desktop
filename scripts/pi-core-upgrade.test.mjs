@@ -69,6 +69,16 @@ test("Pi 1.5.2 embedded SDK engine loads add-ons, preserves user input, runs too
     captured.push(body);
     res.writeHead(200, { "Content-Type": "text/event-stream" });
     res.flushHeaders();
+    if (messageText(body.messages.filter(m => m.role === "user").at(-1) ?? {}).endsWith("history-lookup-test")) {
+      const called = body.messages.some(m => m.role === "tool" && m.tool_call_id === "history-search");
+      const delta = called ? { content: "History searched." } : { tool_calls: [
+        { index: 0, id: "history-search", type: "function",
+          function: { name: "chat_history", arguments: JSON.stringify({ action: "search", query: "Read evidence.txt and verify it." }) } },
+        { index: 1, id: "context-status", type: "function", function: { name: "context_status", arguments: "{}" } },
+      ] };
+      res.end(`data: ${JSON.stringify({ id: "history-test", object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason: called ? "stop" : "tool_calls" }] })}\n\ndata: [DONE]\n\n`);
+      return;
+    }
     if (body.messages.some(m => m.role === "user" && messageText(m).endsWith("abort-test"))) {
       hangingResponse = res;
       return;
@@ -101,7 +111,7 @@ test("Pi 1.5.2 embedded SDK engine loads add-ons, preserves user input, runs too
   const extensions = [
     "resources/pi-comfyui/index.ts", "resources/tool-routing/index.js",
     "electron/goal-extension.ts", "electron/plan-extension.ts", "electron/notebook-extension.ts",
-    "electron/browser-extension.ts",
+    "electron/browser-extension.ts", "electron/chat-history-extension.ts", "electron/context-status-extension.ts",
     "resources/pi-llama-generation-speed/index.js", "resources/pi-loop-police/index.js",
   ].map(file => path.join(root, process.env.PI_TEST_APP_ROOT && file.startsWith("electron/")
     ? `dist-electron/${file.replace(/\.ts$/, ".js")}` : file));
@@ -176,7 +186,7 @@ test("Pi 1.5.2 embedded SDK engine loads add-ons, preserves user input, runs too
   assert.equal(unusedConnections, 0, "Starting Pi must not connect an unused HTTP server");
   assert.equal(existsSync(coldMarker), false, "Starting Pi must not spawn an unused stdio server");
   const inventory = await request("get_extension_state");
-  for (const name of ["get_goal", "update_checklist", "update_notebook", "browser", "mcp", "media_generate_image", "media_generate_music", "media_texture_3d", "web_search"]) {
+  for (const name of ["get_goal", "update_checklist", "update_notebook", "chat_history", "context_status", "browser", "mcp", "media_generate_image", "media_generate_music", "media_texture_3d", "web_search"]) {
     assert.ok(inventory.tools.some(tool => tool.name === name), `Missing ${name}: ${stderr}`);
   }
   assert.ok(inventory.activeTools.includes("web_search"));
@@ -201,7 +211,7 @@ test("Pi 1.5.2 embedded SDK engine loads add-ons, preserves user input, runs too
   await writeFile(modelsFile, JSON.stringify(initialModels), "utf8");
   await request("desktop_refresh_models", { provider: "upgrade-test", modelId: "upgrade" });
   const retired=new Set(["tool_search","pi_lens_activate_tools","mcpScript","codemode"]);
-  const core=new Set(["read","bash","powershell","edit","write","grep","find","ls","get_goal","create_goal","update_goal","desktop_goal_report","update_checklist","update_notebook","web_search"]);
+  const core=new Set(["read","bash","powershell","edit","write","grep","find","ls","get_goal","create_goal","update_goal","desktop_goal_report","update_checklist","update_notebook","web_search","chat_history","context_status"]);
   for(const tool of inventory.tools) if(!core.has(tool.name)&&!retired.has(tool.name)) assert.equal(tool.active,false,`Eager addon tool ${tool.name}`);
   const initialHistory = await request("get_messages");
   const firstPromptEventIndex = events.length;
@@ -237,6 +247,8 @@ test("Pi 1.5.2 embedded SDK engine loads add-ons, preserves user input, runs too
   const schemas = captured[0].tools;
   const names = schemas.map(tool => tool.function?.name);
   assert.ok(names.includes("codemode"));
+  assert.ok(names.includes("chat_history"));
+  assert.ok(names.includes("context_status"));
   const discoveryDescription = schemas.find(tool => tool.function?.name === "codemode").function.description;
   for (const helper of ["searchTools", "describeTool", "describeNamespace"]) assert.ok(discoveryDescription.includes(`text(await ${helper}`));
   assert.ok(discoveryDescription.includes("ALL_TOOLS.map(t => t.name)"));
@@ -279,6 +291,19 @@ test("Pi 1.5.2 embedded SDK engine loads add-ons, preserves user input, runs too
   }
   const history = await request("get_messages");
   assert.ok(JSON.stringify(history).includes("desktopNestedMedia"), "nested media missing from saved parent result");
+  await request("prompt", { message: "history-lookup-test" });
+  const historyDeadline = Date.now() + 10000;
+  while ((await request("get_state")).isStreaming) {
+    assert.ok(Date.now() < historyDeadline, "History search did not finish");
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  const historyResult = captured.at(-1).messages.find(m => m.role === "tool" && m.tool_call_id === "history-search");
+  assert.equal(JSON.parse(messageText(historyResult)).matches[0].excerpt, "Read evidence.txt and verify it.");
+  const contextResult = captured.at(-1).messages.find(m => m.role === "tool" && m.tool_call_id === "context-status");
+  const context = JSON.parse(messageText(contextResult));
+  assert.equal(context.contextWindowTokens, 262144);
+  assert.ok(context.estimatedUsedTokens > 0);
+  assert.equal(context.estimatedUsedTokens + context.estimatedRemainingTokens, context.contextWindowTokens);
   await request("prompt", { message: "mcp-blocked-probe" });
   const mcpDeadline = Date.now() + 10000;
   while (!unusedConnections) {

@@ -5,7 +5,7 @@ import path from "node:path";
 export const testedAddons = {
   "pi-tool-repair": "0.3.10",
   "pi-mcp-adapter": "7.0.1",
-  "pi-lens": "4.5.1",
+  "pi-lens": "4.5.3",
 } as const;
 
 export type ManagedAddon = keyof typeof testedAddons;

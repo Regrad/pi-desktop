@@ -34,9 +34,9 @@ function fixture(generate = async () => ({ title: "Ускорение запус
   return { host, chat, runtime, calls, events, send: () => sendPrompt.call(host, "chat", "Почему приложение долго запускается?", []) };
 }
 
-test("title completion contains only the first message, no tools or conversation history", async () => {
+test("title completion uses instant mode and contains only the first message", async () => {
   let captured;
-  const session = { model: { id: "selected" }, modelRuntime: { async completeSimple(...args) { captured = args;
+  const session = { model: { id: "selected" }, thinkingLevel: "high", modelRuntime: { async completeSimple(...args) { captured = args;
     return { stopReason: "stop", content: [{ type: "thinking", thinking: "private" }, { type: "text", text: "  «Ускорение\nзапуска приложения»  " }] }; } } };
   const title = await generateChatTitle(session, "Почему приложение долго запускается?", new AbortController().signal);
   assert.equal(title, "Ускорение запуска приложения");
@@ -45,6 +45,8 @@ test("title completion contains only the first message, no tools or conversation
   assert.equal(captured[1].messages[0].content, "Почему приложение долго запускается?");
   assert.equal(captured[1].tools, undefined);
   assert.match(captured[1].systemPrompt, /do not answer it/);
+  assert.equal(captured[2].reasoning, "off");
+  assert.equal(session.thinkingLevel, "high");
 });
 
 test("empty/error/aborted title cannot become a chat name", async () => {
@@ -113,7 +115,10 @@ test("actual Pi names before answering with no naming history/events; abort canc
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   writeFileSync(path.join(agentDir, "models.json"), JSON.stringify({ providers: { "title-test": { baseUrl: `http://127.0.0.1:${server.address().port}/v1`, api: "openai-completions", apiKey: "test-only",
-    models: [{ id: "test", name: "test", reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 32768, maxTokens: 1024 }] } } }));
+    models: [{ id: "test", name: "test", reasoning: true, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 32768, maxTokens: 1024,
+      thinkingLevelMap: { off: "none" },
+      compat: { thinkingFormat: "chat-template", chatTemplateKwargs: { enable_thinking: { $var: "thinking.enabled" }, reasoning_effort: { $var: "thinking.effort" } } },
+    }] } } }));
   const app = process.env.PI_TEST_APP_ROOT || process.cwd();
   let settled; const done = new Promise(resolve => { settled = resolve; });
   const rpc = new PiRpcProcess({ executablePath: process.env.PI_TEST_EXECUTABLE || process.execPath, enginePath: path.join(app, "resources/pi-engine/worker.mjs"),
@@ -121,14 +126,18 @@ test("actual Pi names before answering with no naming history/events; abort canc
     mcpEntryPath: "unused", mcpDirectTools: [], onEvent(event) { events.push(event); if (event.type === "agent_settled") settled(); }, onExtensionUi() {}, onExit() {} });
   try {
     await rpc.start();
+    await rpc.request("set_thinking_level", { level: "high" });
     const { title } = await rpc.request("desktop_generate_chat_title", { message: "Почему приложение долго запускается?" }, 15000);
     assert.equal(title, "Ускорение запуска приложения");
     assert.equal((await rpc.request("get_messages")).messages.length, 0);
     assert.equal(events.some(event => ["agent_start", "agent_settled", "message_start"].includes(event.type)), false);
     assert.equal(captured[0].tools?.length || 0, 0);
+    assert.deepEqual(captured[0].chat_template_kwargs, { enable_thinking: false, reasoning_effort: "none" });
+    assert.equal((await rpc.request("get_state")).thinkingLevel, "high");
     await rpc.request("set_session_name", { name: title });
     assert.equal((await rpc.request("get_state")).sessionName, title);
     await rpc.request("prompt", { message: "Почему приложение долго запускается?" }); await done;
+    assert.deepEqual(captured[1].chat_template_kwargs, { enable_thinking: true, reasoning_effort: "high" });
     const history = (await rpc.request("get_messages")).messages;
     assert.deepEqual(history.filter(message => message.role !== "system").map(message => message.role), ["user", "assistant"]);
     assert.equal(captured[1].messages.some(message => JSON.stringify(message.content).includes("Create a short descriptive chat title")), false);

@@ -1,6 +1,6 @@
 {
   "name": "pi-desktop",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "private": true,
   "description": "A standalone AI app for Windows, built on Pi",
   "type": "module",
@@ -33,7 +33,7 @@
     "ipaddr.js": "2.3.0",
     "lucide-react": "1.38.0",
     "mammoth": "1.12.2",
-    "pi-lens": "4.5.1",
+    "pi-lens": "4.5.3",
     "pi-mcp-adapter": "7.0.1",
     "pi-tool-repair": "0.3.10",
     "playwright-core": "1.63.0",

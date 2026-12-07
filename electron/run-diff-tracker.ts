@@ -49,6 +49,7 @@ interface MutationSegment {
 interface FileMutations {
   path: string;
   segments: MutationSegment[];
+  diff?: FileDiff | null;
 }
 
 interface TrackerCallbacks {
@@ -77,6 +78,7 @@ export class RunDiffTracker {
   private readonly onLiveChange?: () => void;
   private closed = false;
   private notifyTimer?: NodeJS.Timeout;
+  private diff?: RunDiff;
 
   private constructor(rootPaths: string[], callbacks?: TrackerCallbacks) {
     this.rootPaths = [...new Set(rootPaths.map((item) => path.resolve(item)))];
@@ -151,25 +153,34 @@ export class RunDiffTracker {
       file.segments.push(segment);
     }
     if (file.segments.length === 0) this.files.delete(key);
+    file.diff = undefined;
+    this.diff = undefined;
     this.scheduleLiveChange();
   }
 
-  async endRun(): Promise<RunDiff> {
-    const diff = this.buildDiff();
-    this.files.clear();
-    return diff;
+  endRun(): RunDiff {
+    try {
+      return this.live();
+    } finally {
+      this.reset();
+    }
   }
 
-  async live(): Promise<RunDiff> {
-    return this.buildDiff();
+  live(): RunDiff {
+    return this.diff ??= this.buildDiff();
   }
 
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.reset();
+  }
+
+  private reset(): void {
     if (this.notifyTimer) clearTimeout(this.notifyTimer);
     this.notifyTimer = undefined;
     this.files.clear();
+    this.diff = undefined;
   }
 
   private resolveTrackablePath(rawPath: string): string | undefined {
@@ -219,8 +230,8 @@ export class RunDiffTracker {
     if (this.files.size === 0) return emptyRunDiff();
     const files: FileDiff[] = [];
     for (const file of this.files.values()) {
-      const built = this.buildFileDiff(file);
-      if (built) files.push(built);
+      if (file.diff === undefined) file.diff = this.buildFileDiff(file) ?? null;
+      if (file.diff) files.push(file.diff);
     }
     files.sort((left, right) =>
       left.relativePath.localeCompare(right.relativePath),

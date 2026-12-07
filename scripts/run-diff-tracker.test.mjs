@@ -103,6 +103,27 @@ test("collapses contiguous edits and removes a full model revert", async () => {
   }
 });
 
+test("reuses unchanged file patches and publishes the latest edits on settlement", () => {
+  const tracker = RunDiffTracker.start([process.cwd()]);
+  const edit = (name, before, after) => tracker.recordModelMutation({
+    path: path.resolve(name), before: text(before), after: text(after),
+  });
+  try {
+    edit("first.txt", "base\n", "base\nfirst\n");
+    edit("second.txt", "base\n", "base\nsecond\n");
+    const first = tracker.live();
+    assert.strictEqual(tracker.live(), first);
+    edit("second.txt", "base\nsecond\n", "base\nsecond\nlast\n");
+    const final = tracker.endRun();
+    assert.strictEqual(final.files[0], first.files[0]);
+    assert.equal(first.additions, 2);
+    assert.equal(final.additions, 3);
+    assert.deepEqual(tracker.live().files, []);
+  } finally {
+    tracker.close();
+  }
+});
+
 test("reports created and deleted files", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "pi-desktop-diff-"));
   const createdPath = path.join(root, "created.txt");

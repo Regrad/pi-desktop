@@ -516,7 +516,9 @@ export class BrowserManager {
         this.cancelTab(tab, true);
       }
       this.selectTab(tab);
-      if (this.conversationId === owner) { this.visible = action !== "hide"; this.layout(); this.publish(); }
+      if (this.conversationId === owner && action !== "select") this.visible = action !== "hide";
+      if (action === "select") this.beginPreview(tab, action, params);
+      this.layout(); this.publish();
       return { tab: this.metadata(tab), visible: this.visible && this.conversationId === owner };
     }
     const check = () => {
@@ -537,9 +539,6 @@ export class BrowserManager {
         if (params.approved !== true) throw new Error("Нужно подтверждение пользователя для вызова инструмента сайта.");
         const timeout = params.timeoutMs ?? 10000;
         if (!Number.isInteger(timeout) || Number(timeout) < 1 || Number(timeout) > 30000) throw new Error("Таймаут: 1–30000 мс.");
-        if (tab.siteTools.describe(params.toolId)?.kind === "form" && this.conversationId === owner) {
-          this.visible = true; this.selectTab(tab); this.layout(); this.publish();
-        }
         const result = await tab.siteTools.call(params.toolId, params.arguments ?? {}, Number(timeout));
         check(); return { tab: this.metadata(tab), result, untrusted: true };
       }
